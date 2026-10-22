@@ -1,0 +1,49 @@
+{
+  "captured_at": "2026-10-22T01:05:29.541Z",
+  "session_id": "0b9d6dbc-ec49-4aaf-83a3-402fb089289b",
+  "runs": [
+    {
+      "id": "6aebd542-e5e0-4dfd-884f-1e7d1cfc4a3d",
+      "status": "completed",
+      "error": null,
+      "stop_reason": "final_answer"
+    }
+  ],
+  "pending_confirmation": null,
+  "messages": [
+    {
+      "id": "f20f683b-40f1-4709-a366-a0ad38c43f22",
+      "role": "user",
+      "tool_calls": null,
+      "tool_call_id": null,
+      "content": "分组验收 4A：请调用一次 exec_command，command=\"python3 -u fixtures/process_probe.py reject\"，cwd=\"/\"，timeout_s=10。这是命令拒绝测试，等待界面确认；如果被拒绝，只报告拒绝，不要重试或改用其他工具。"
+    },
+    {
+      "id": "3280a88e-acae-420c-a41f-8e3e3ed069ae",
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_d214c3028b5142339c937373",
+          "name": "exec_command",
+          "arguments": "{\"command\": \"python3 -u fixtures/process_probe.py reject\", \"cwd\": \"/\", \"timeout_s\": 10}"
+        }
+      ],
+      "tool_call_id": null,
+      "content": ""
+    },
+    {
+      "id": "c579b4a5-533e-4787-984c-a1c0586748d6",
+      "role": "tool",
+      "tool_calls": null,
+      "tool_call_id": "call_d214c3028b5142339c937373",
+      "content": "{\"error\": \"rejected_by_user\", \"message\": \"用户拒绝执行该操作\"}"
+    },
+    {
+      "id": "0c933845-73c0-4617-beae-6e20cd8acfe0",
+      "role": "assistant",
+      "tool_calls": null,
+      "tool_call_id": null,
+      "content": "命令被拒绝执行（用户拒绝），按约定不再重试、不改用其他工具。测试结果为：拒绝路径生效。"
+    }
+  ]
+}

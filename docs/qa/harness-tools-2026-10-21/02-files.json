@@ -1,0 +1,97 @@
+{
+  "session_id": "b5057a11-0d20-4602-8f4a-42644ba4990e",
+  "runs": [
+    {
+      "id": "3a20c579-48e4-44c7-91ae-7bc6e2d83e0a",
+      "status": "completed",
+      "error": null
+    }
+  ],
+  "messages": [
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_f408c75d74b349bebdf3a448",
+          "name": "glob",
+          "arguments": "{\"pattern\": \"**/*.md\", \"path\": \"fixtures\", \"limit\": 1}"
+        }
+      ],
+      "tool_call_id": null
+    },
+    {
+      "role": "tool",
+      "tool_calls": null,
+      "tool_call_id": "call_f408c75d74b349bebdf3a448",
+      "content": "{\"paths\": [\"fixtures/notes.md\"], \"offset\": 0, \"truncated\": true, \"next_offset\": 1, \"files_scanned\": 3, \"scan_truncated\": false}"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_50bd4e383045410cbca516f6",
+          "name": "glob",
+          "arguments": "{\"limit\": 1, \"offset\": 1, \"path\": \"fixtures\", \"pattern\": \"**/*.md\"}"
+        }
+      ],
+      "tool_call_id": null
+    },
+    {
+      "role": "tool",
+      "tool_calls": null,
+      "tool_call_id": "call_50bd4e383045410cbca516f6",
+      "content": "{\"paths\": [\"fixtures/nested/detail.md\"], \"offset\": 1, \"truncated\": false, \"next_offset\": null, \"files_scanned\": 3, \"scan_truncated\": false}"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_3ddb0efbe4ad4d94bf65eb12",
+          "name": "grep",
+          "arguments": "{\"pattern\": \"VAL-20261021\", \"path\": \"fixtures\", \"include\": \"**/*.md\", \"context_lines\": 1, \"limit\": 1}"
+        }
+      ],
+      "tool_call_id": null
+    },
+    {
+      "role": "tool",
+      "tool_calls": null,
+      "tool_call_id": "call_3ddb0efbe4ad4d94bf65eb12",
+      "content": "{\"matches\": [{\"path\": \"fixtures/notes.md\", \"line_number\": 2, \"context\": [{\"line_number\": 1, \"text\": \"第一行：分页开始\", \"truncated\": false}, {\"line_number\": 2, \"text\": \"第二行：VAL-20261021 苹果\", \"truncated\": false}, {\"line_number\": 3, \"text\": \"第三行：中文正常\", \"truncated\": false}]}], \"offset\": 0, \"truncated\": true, \"next_offset\": 1, \"files_scanned\": 1, \"scan_truncated\": false, \"skipped_large_files\": 0}"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_ab2754feea8d4fd193a35413",
+          "name": "grep",
+          "arguments": "{\"context_lines\": 1, \"include\": \"**/*.md\", \"limit\": 1, \"offset\": 1, \"path\": \"fixtures\", \"pattern\": \"VAL-20261021\"}"
+        }
+      ],
+      "tool_call_id": null
+    },
+    {
+      "role": "tool",
+      "tool_calls": null,
+      "tool_call_id": "call_ab2754feea8d4fd193a35413",
+      "content": "{\"matches\": [{\"path\": \"fixtures/notes.md\", \"line_number\": 5, \"context\": [{\"line_number\": 4, \"text\": \"第四行：分页继续\", \"truncated\": false}, {\"line_number\": 5, \"text\": \"第五行：VAL-20261021 香蕉\", \"truncated\": false}, {\"line_number\": 6, \"text\": \"第六行：分页结束\", \"truncated\": false}]}], \"offset\": 1, \"truncated\": true, \"next_offset\": 2, \"files_scanned\": 3, \"scan_truncated\": false, \"skipped_large_files\": 0}"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_a1397cdd20eb49d39bb94fb3",
+          "name": "grep",
+          "arguments": "{\"context_lines\": 1, \"include\": \"**/*.md\", \"limit\": 1, \"offset\": 2, \"path\": \"fixtures\", \"pattern\": \"VAL-20261021\"}"
+        }
+      ],
+      "tool_call_id": null
+    },
+    {
+      "role": "tool",
+      "tool_calls": null,
+      "tool_call_id": "call_a1397cdd20eb49d39bb94fb3",
+      "content": "{\"matches\": [{\"path\": \"fixtures/nested/detail.md\", \"line_number\": 1, \"context\": [{\"line_number\": 1, \"text\": \"VAL-20261021 嵌套文件\", \"truncated\": false}, {\"line_number\": 2, \"text\": \"第二行：上下文\", \"truncated\": false}]}], \"offset\": 2, \"truncated\": false, \"next_offset\": null, \"files_scanned\": 3, \"scan_truncated\": false, \"skipped_large_files\": 0}"
+    }
+  ]
+}

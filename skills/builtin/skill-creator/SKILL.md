@@ -39,7 +39,7 @@ skill-name/
 ├── SKILL.md          必需。YAML 头（name、description）加 Markdown 正文
 ├── references/       可选。需要时再读的说明
 ├── assets/           可选。模板、图片等产出用的文件
-└── scripts/          可选。本环境不会执行脚本
+└── scripts/          可选。启用 exec_command 后可按命令权限策略执行
 ```
 
 加载分三层：系统提示里只有 name 和 description；正文在技能被用到时才读入；references 和 assets 只有正文点到才读。SKILL.md 尽量短于 500 行。更长的材料放到 references，并在正文里写明什么时候去读。

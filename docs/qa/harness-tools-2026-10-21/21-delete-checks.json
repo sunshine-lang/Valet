@@ -1,0 +1,9 @@
+{
+  "pid": 99381,
+  "alive_before_delete": true,
+  "session_dir_exists_before_delete": true,
+  "alive_after_delete": false,
+  "session_dir_exists_after_delete": false,
+  "unexpected_finish": false,
+  "deleted_session_http_status": 404
+}

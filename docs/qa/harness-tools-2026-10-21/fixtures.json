@@ -1,0 +1,7 @@
+{
+  "notes.md": "第一行：分页开始\n第二行：VAL-20261021 苹果\n第三行：中文正常\n第四行：分页继续\n第五行：VAL-20261021 香蕉\n第六行：分页结束\n",
+  "nested/detail.md": "VAL-20261021 嵌套文件\n第二行：上下文\n",
+  "other.txt": "普通文本，不匹配 Markdown 文件名。\n",
+  "node_modules/hidden.md": "VAL-20261021 依赖目录应过滤\n",
+  ".env": "FAKE_ONLY=VAL-20261021\n"
+}

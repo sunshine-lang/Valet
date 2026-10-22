@@ -1,0 +1,11 @@
+{
+  "temporary_port_5181_released": true,
+  "browser_space_7_closed": true,
+  "existing_port_8000_tool_count": 10,
+  "existing_port_8000_read_file_parameters": {
+    "path": {
+      "description": "项目内的相对路径，或 /uploads、/outputs 下的文件",
+      "type": "string"
+    }
+  }
+}

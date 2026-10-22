@@ -1,0 +1,49 @@
+{
+  "captured_at": "2026-10-22T01:13:36.654Z",
+  "session_id": "a34ed6b4-215d-45f3-8ef4-fcac2b882867",
+  "runs": [
+    {
+      "id": "22f7f483-4e61-4818-b296-3294a5b5b1ca",
+      "status": "awaiting_confirmation",
+      "error": null,
+      "stop_reason": "confirmation_required"
+    }
+  ],
+  "pending_confirmation": {
+    "run_id": "22f7f483-4e61-4818-b296-3294a5b5b1ca",
+    "tool_call_id": "call_b320f6672bd2447d86442832",
+    "tool_name": "exec_command",
+    "arguments": {
+      "command": "python3 -u fixtures/process_probe.py cleanup",
+      "cwd": "/",
+      "yield_time_ms": 100,
+      "timeout_s": 300,
+      "max_output_chars": 12000
+    },
+    "reason": "在后端主机运行命令需要你授权（当前未隔离）",
+    "action": "command",
+    "step_id": "6712f587-20b5-449d-92df-8ba9800f652c"
+  },
+  "messages": [
+    {
+      "id": "c60879a5-4e11-4ade-87a5-f6dbcfe74880",
+      "role": "user",
+      "tool_calls": null,
+      "tool_call_id": null,
+      "content": "分组验收 4G：只调用 exec_command，command=\"python3 -u fixtures/process_probe.py cleanup\"，cwd=\"/\"，yield_time_ms=100，timeout_s=300。得到 process_id 后直接回复，保留后台进程；本会话用于随后删除会话的清理测试，不要再调用其他工具。"
+    },
+    {
+      "id": "1ca93fae-f378-4857-a680-ecb286b90108",
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_b320f6672bd2447d86442832",
+          "name": "exec_command",
+          "arguments": "{\"command\": \"python3 -u fixtures/process_probe.py cleanup\", \"cwd\": \"/\", \"yield_time_ms\": 100, \"timeout_s\": 300}"
+        }
+      ],
+      "tool_call_id": null,
+      "content": ""
+    }
+  ]
+}
