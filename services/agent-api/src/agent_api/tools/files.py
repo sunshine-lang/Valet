@@ -1,5 +1,6 @@
-"""会话目录里的文件工具。路径只能是 /uploads、/workspace、/outputs。"""
+"""项目与会话目录里的文件工具。"""
 
+import asyncio
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -12,6 +13,7 @@ FILE_GUIDE = """
 - /uploads：当前会话上传的文件，只读。
 - /outputs：要交给用户的结果，可写。
 也可以直接读写项目里的其他文件。不要读写 .env、密钥和 .git。
+先用 glob 按文件名定位，grep 按内容定位。read_file 截断时按 next_offset/next_column 继续。
 修改已有文件之前必须先 read_file。项目目录之外的路径需要用户授权。"""
 
 
@@ -47,14 +49,23 @@ class ListFiles(Tool):
 
 class ReadFile(Tool):
     name = "read_file"
-    description = "读取会话目录中的文本文件。单次最多返回 10 万字节。二进制文件会拒绝。"
+    description = (
+        "按行读取文本文件。offset 从第 1 行起，limit 为行数，单次最多返回 10 万字节。"
+        "truncated 时用返回的 next_offset 和 next_column 继续读取；二进制文件拒绝。"
+    )
     probes = "文件"
 
     class Args(BaseModel):
         path: str = Field(..., description="项目内的相对路径，或 /uploads、/outputs 下的文件")
+        offset: int = Field(1, ge=1, description="起始行号，从 1 开始")
+        limit: int = Field(2000, ge=1, le=10000, description="最多读取的行数")
+        column: int = Field(0, ge=0, description="续读超长单行时传上次返回的 next_column")
 
     async def run(self, args: Args, ctx: ToolContext) -> dict[str, Any]:
-        return _run(_workspace(ctx), lambda ws: ws.read_text(args.path))
+        return await asyncio.to_thread(
+            _run, _workspace(ctx),
+            lambda ws: ws.read_text(args.path, args.offset, args.limit, args.column),
+        )
 
 
 class WriteFile(Tool):
@@ -93,4 +104,4 @@ class ReplaceInFile(Tool):
 
 
 FILE_TOOLS: list[Tool] = [ListFiles(), ReadFile(), WriteFile(), ReplaceInFile()]
-FILE_TOOL_NAMES = tuple(tool.name for tool in FILE_TOOLS)
+FILE_TOOL_NAMES = (*tuple(tool.name for tool in FILE_TOOLS), "glob", "grep")

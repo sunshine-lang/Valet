@@ -155,6 +155,7 @@ async def get_session_detail(session_id: uuid.UUID, db: DbSession) -> dict[str, 
 
 @router.delete("/sessions/{session_id}", status_code=204)
 async def delete_session(session_id: uuid.UUID, db: DbSession, request: Request) -> None:
+    await request.app.state.runs.stop_session(session_id)
     run_ids = select(Run.id).where(Run.session_id == session_id)
     await db.execute(delete(Step).where(Step.run_id.in_(run_ids)))
     await db.execute(delete(Run).where(Run.session_id == session_id))
@@ -163,7 +164,7 @@ async def delete_session(session_id: uuid.UUID, db: DbSession, request: Request)
     await db.commit()
     root = getattr(request.app.state, "workspace_root", None)
     if root is not None:
-        shutil.rmtree(Path(root) / str(session_id), ignore_errors=True)
+        shutil.rmtree(Path(root) / ".valet" / "sessions" / str(session_id), ignore_errors=True)
 
 
 class MessageFeedbackBody(BaseModel):
@@ -581,6 +582,7 @@ async def update_agent_config(
         data["read_skill_seeded"] = True
     if row.data and row.data.get("create_skill_seeded"):
         data["create_skill_seeded"] = True
+    data["harness_tools_seeded"] = True
     if isinstance((row.data or {}).get("installed_skills"), list):
         data["installed_skills"] = row.data["installed_skills"]
     row.data = data

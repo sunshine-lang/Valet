@@ -228,6 +228,14 @@ class RunManager:
             task.cancel()
         await asyncio.gather(*self._tasks.values(), return_exceptions=True)
 
+    async def stop_session(self, session_id: uuid.UUID) -> None:
+        tasks = [self._tasks[run_id] for run_id, live in self._live.items()
+                 if live.session_id == session_id and run_id in self._tasks]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await self.runner.processes.stop_session(session_id)
+
     def _spawn(
         self,
         run_id: uuid.UUID,
@@ -338,6 +346,22 @@ async def enable_read_skill_once(db: Database) -> None:
 async def enable_create_skill_once(db: Database) -> None:
     """已有配置里补上 create_skill，只补一次，之后用户关掉会保留。"""
     await _enable_tool_once(db, "create_skill", "create_skill_seeded")
+
+
+async def enable_harness_tools_once(db: Database) -> None:
+    """只在首次升级补入新增工具，后续保留用户的开关选择。"""
+    async with db.sessionmaker() as session:
+        row = await session.get(AgentConfig, 1)
+        if row is None or (row.data or {}).get("harness_tools_seeded"):
+            return
+        data = dict(row.data or {})
+        if "enabled_tools" in data:
+            data["enabled_tools"] = list(dict.fromkeys([
+                *data["enabled_tools"], "glob", "grep", "web_fetch", "exec_command", "process",
+            ]))
+        data["harness_tools_seeded"] = True
+        row.data = data
+        await session.commit()
 
 
 async def _enable_tool_once(db: Database, tool_name: str, flag: str) -> None:

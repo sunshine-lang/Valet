@@ -10,9 +10,7 @@ MAX_READ_BYTES = 100_000
 MAX_WRITE_CHARS = 100_000
 SECRET_NAMES = frozenset({".git", ".env", "credentials.json", "id_rsa", "id_ed25519"})
 SECRET_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx"})
-SKIP_LISTING = frozenset(
-    {".git", "node_modules", "__pycache__", ".venv", "dist", ".pnpm-store"}
-)
+SKIP_LISTING = frozenset({".git", "node_modules", "__pycache__", ".venv", "dist", ".pnpm-store"})
 
 allow_outside: ContextVar[bool] = ContextVar("valet_allow_outside", default=False)
 
@@ -105,21 +103,23 @@ class Workspace:
             )
         return rows
 
-    def read_text(self, virtual: str) -> dict[str, object]:
+    def read_text(
+        self, virtual: str, offset: int = 1, limit: int = 2000, column: int = 0
+    ) -> dict[str, object]:
         located = self._checked(virtual, write=False)
         path = located.path
         if not path.is_file():
             raise WorkspaceError(f"文件不存在：{located.virtual}")
-        size = path.stat().st_size
-        data = path.read_bytes()[: MAX_READ_BYTES + 1]
-        truncated = len(data) > MAX_READ_BYTES
-        if truncated:
-            data = data[:MAX_READ_BYTES]
-        text = _decode(data)
-        if text is None:
-            raise WorkspaceError(f"{located.virtual} 不是文本文件，不能用 read_file 读取")
-        self.read_paths.add(located.virtual)
-        return {"path": located.virtual, "content": text, "truncated": truncated, "size": size}
+        if offset < 1 or limit < 1 or column < 0:
+            raise WorkspaceError("offset、limit 必须为正数，column 不能为负数")
+        for encoding in ("utf-8-sig", "gbk"):
+            try:
+                page = _read_page(path, encoding, offset, limit, column)
+            except UnicodeDecodeError:
+                continue
+            self.read_paths.add(located.virtual)
+            return {"path": located.virtual, "size": path.stat().st_size, **page}
+        raise WorkspaceError(f"{located.virtual} 不是文本文件，不能用 read_file 读取")
 
     def write_text(self, virtual: str, content: str) -> dict[str, object]:
         if len(content) > MAX_WRITE_CHARS:
@@ -232,9 +232,60 @@ class Workspace:
 
 
 def _decode(data: bytes) -> str | None:
+    if b"\x00" in data:
+        return None
     for encoding in ("utf-8-sig", "utf-8", "gbk"):
         try:
             return data.decode(encoding)
         except UnicodeDecodeError:
             continue
     return None
+
+
+def _read_page(path: Path, encoding: str, offset: int, limit: int, column: int) -> dict:
+    """按行分页；超长单行通过 next_column 续读，不丢弃字节边界上的字符。"""
+    content: list[str] = []
+    line_number, line_column, total_lines, used = 1, 0, 0, 0
+    end_line = None
+    next_position = None
+    with path.open(encoding=encoding, newline="") as stream:
+        while piece := stream.readline(MAX_READ_BYTES):
+            if piece.endswith("\r"):
+                position = stream.tell()
+                if stream.read(1) == "\n":
+                    piece += "\n"
+                else:
+                    stream.seek(position)
+            if "\x00" in piece:
+                raise WorkspaceError("不是文本文件，不能用 read_file 读取")
+            total_lines = line_number
+            if next_position is None and line_number >= offset:
+                if line_number >= offset + limit:
+                    next_position = (line_number, 0)
+                else:
+                    start = max(0, column - line_column) if line_number == offset else 0
+                    candidate = piece[start:]
+                    encoded = candidate.encode("utf-8")
+                    remaining = MAX_READ_BYTES - used
+                    selected = encoded[:remaining].decode("utf-8", errors="ignore")
+                    if selected:
+                        content.append(selected)
+                        end_line = line_number
+                        used += len(selected.encode("utf-8"))
+                    if len(encoded) > remaining:
+                        next_position = (line_number, line_column + start + len(selected))
+            if piece.endswith(("\n", "\r")):
+                line_number += 1
+                line_column = 0
+            else:
+                line_column += len(piece)
+    return {
+        "content": "".join(content),
+        "offset": offset,
+        "column": column,
+        "end_line": end_line,
+        "total_lines": total_lines,
+        "truncated": next_position is not None,
+        "next_offset": next_position[0] if next_position else None,
+        "next_column": next_position[1] if next_position else None,
+    }

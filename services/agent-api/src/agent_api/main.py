@@ -9,6 +9,7 @@ from agent_api.agent.runs import (
     RunManager,
     enable_create_skill_once,
     enable_file_tools_once,
+    enable_harness_tools_once,
     enable_read_skill_once,
     recover_interrupted_runs,
     relax_legacy_run_timeout,
@@ -22,6 +23,7 @@ from agent_api.llm.providers import ModelConfigurationError
 from agent_api.schedules import ScheduleClock
 from agent_api.skills import resolve_skills_dir, resolve_user_skills_dir
 from agent_api.tools import ToolRegistry, default_registry
+from agent_api.tools.processes import ProcessManager
 from agent_api.tracing import NoopExporter, TraceExporter
 from agent_api.uploads import resolve_upload_dir
 
@@ -51,11 +53,13 @@ def create_app(
         await enable_file_tools_once(db)
         await enable_read_skill_once(db)
         await enable_create_skill_once(db)
+        await enable_harness_tools_once(db)
         await relax_legacy_run_timeout(db)
         tools = registry or default_registry()
         workspace_root = resolve_upload_dir(settings)
         skills_dir = resolve_skills_dir(settings)
         user_skills_dir = resolve_user_skills_dir(settings)
+        processes = ProcessManager()
         runner = AgentRunner(
             db,
             llm or build_llm(settings),
@@ -65,6 +69,7 @@ def create_app(
             skills_dir,
             user_skills_dir,
             environment=settings,
+            processes=processes,
         )
         app.state.settings = settings
         app.state.db = db
@@ -76,10 +81,13 @@ def create_app(
         clock = ScheduleClock(db, app.state.runs)
         app.state.schedules = clock
         clock.start()
-        yield
-        await clock.stop()
-        await app.state.runs.shutdown()
-        await db.dispose()
+        try:
+            yield
+        finally:
+            await clock.stop()
+            await app.state.runs.shutdown()
+            await processes.close()
+            await db.dispose()
 
     app = FastAPI(title=settings.agent_name, version="0.1.0", lifespan=lifespan)
 
