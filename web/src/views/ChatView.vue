@@ -188,7 +188,14 @@ interface RunGroup {
 
 const toolResults = computed(() => {
   const map: Record<string, Message> = {}
-  for (const m of chat.messages) if (m.role === 'tool' && m.tool_call_id) map[m.tool_call_id] = m
+  const owners: Record<string, string> = {}
+  for (const m of chat.messages) {
+    if (m.role === 'assistant') {
+      for (const call of m.tool_calls ?? []) owners[call.id] = m.id
+    } else if (m.role === 'tool' && m.tool_call_id && owners[m.tool_call_id]) {
+      map[`${owners[m.tool_call_id]}:${m.tool_call_id}`] = m
+    }
+  }
   return map
 })
 
@@ -420,8 +427,8 @@ watch(
                     v-for="tc in m.tool_calls ?? []"
                     :key="tc.id"
                     :call="tc"
-                    :result="toolResults[tc.id]"
-                    :awaiting="chat.pending?.tool_call_id === tc.id"
+                    :result="toolResults[`${m.id}:${tc.id}`]"
+                    :awaiting="chat.pending?.tool_call_id === tc.id && g.run?.id === latestRunId && g.assistant.at(-1)?.id === m.id"
                     :live="isLive(g)"
                   />
                 </template>

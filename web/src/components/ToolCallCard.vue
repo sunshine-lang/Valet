@@ -22,11 +22,18 @@ const status = computed(() => {
     if (r.error === 'interrupted') return 'cancelled'
     return 'error'
   }
+  if (r && typeof r === 'object' && typeof r.process_id === 'string') {
+    if (r.status === 'running') return 'background'
+    if (r.status === 'timed_out') return 'timeout'
+    if (r.status === 'terminated') return 'cancelled'
+    if (typeof r.exit_code === 'number' && r.exit_code !== 0) return 'error'
+  }
   return 'ok'
 })
 
 const STATUS_LABELS: Record<string, string> = {
   running: '进行中',
+  background: '已转后台',
   pending: '待确认',
   ok: '完成',
   error: '失败',
@@ -40,6 +47,12 @@ const statusLabel = computed(() => STATUS_LABELS[status.value] ?? status.value)
 
 const errorMessage = computed(() => {
   const r = parsedResult.value as Record<string, unknown> | null
+  if (r && typeof r.process_id === 'string') {
+    if (r.status === 'timed_out') return '命令已达到时间上限'
+    if (typeof r.exit_code === 'number' && r.exit_code !== 0 && r.status === 'completed') {
+      return `命令退出码 ${r.exit_code}`
+    }
+  }
   return r && typeof r === 'object' && typeof r.message === 'string' && 'error' in r ? r.message : ''
 })
 </script>

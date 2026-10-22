@@ -13,7 +13,7 @@ const enabled = ref<Set<string>>(new Set())
 const groups = computed(() => [
   {
     title: '可用工具',
-    hint: '计算、时间、联网与文件工具均执行真实操作。按需调整开关。',
+    hint: '查询、文件检索、网页正文与命令工具均执行真实操作。按需调整开关。',
     items: tools.value,
   },
 ].filter((group) => group.items.length))
