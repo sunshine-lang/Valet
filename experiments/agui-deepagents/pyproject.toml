@@ -1,0 +1,13 @@
+[project]
+name = "valet-agui-lab"
+version = "0.1.0"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "deepagents",
+    "ag-ui-langgraph",
+    "langchain-openai",
+    "fastapi",
+    "uvicorn",
+    "python-dotenv",
+    "httpx[socks]>=0.29.0",
+]
