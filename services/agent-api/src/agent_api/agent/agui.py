@@ -6,10 +6,12 @@ import uuid
 
 import httpx
 from httpx_sse import aconnect_sse
+from pydantic_core import from_json
 from sqlalchemy import select
 
 from agent_api.agent.loop import AgentRunner, Confirmation, _Outcome, _Paused, _RunState
 from agent_api.models import Step
+from agent_api.tracing import serialize_step
 
 
 def _history(messages):
@@ -36,6 +38,94 @@ def _history(messages):
             raw["toolCallId"] = m.tool_call_id
         records.append(raw)
     return records
+
+
+class ToolActivity:
+    """Track one trace step per upstream call across streaming, snapshots and approval."""
+
+    def __init__(self, state, reviewed):
+        self.state = state
+        self.reviewed = reviewed
+        self.steps = {}
+        self.fragments = {}
+
+    async def restore(self):
+        rows = await self.state.db.scalars(
+            select(Step).where(
+                Step.run_id == self.state.run.id,
+                Step.type == "tool_call",
+            )
+        )
+        for step in rows:
+            self.steps[step.attributes["gen_ai.tool.call.id"]] = step
+            if step.status == "running":
+                self.state.recorder.open_steps[str(step.id)] = step
+
+    async def start(self, cid, name):
+        if cid not in self.steps:
+            self.steps[cid] = await self.state.recorder.start(
+                "tool_call",
+                name,
+                input={},
+                attributes={"gen_ai.tool.call.id": cid, "agui": True},
+            )
+        return self.steps[cid]
+
+    async def update_input(self, step, args):
+        if step.input != args:
+            step.input = args
+            await self.state.db.commit()
+            await self.state.emit("step.updated", serialize_step(step))
+
+    async def awaiting_review(self, calls):
+        for call in calls:
+            step = await self.start(call["id"], call["name"])
+            step.status = "pending"
+            self.state.recorder.open_steps.pop(str(step.id), None)
+            step.input = call["args"]
+            await self.state.db.commit()
+            await self.state.emit("step.updated", serialize_step(step))
+
+    async def finish(self, cid, content):
+        step = self.steps[cid]
+        if step.status not in {"running", "pending"}:
+            return
+        denied = self.reviewed.get(cid) == "reject"
+        await self.state.recorder.end(step, "rejected" if denied else "ok", output=content)
+
+    async def event(self, data):
+        cid = data["toolCallId"]
+        kind = data["type"]
+        if kind == "TOOL_CALL_START":
+            await self.start(cid, data["toolCallName"])
+            self.fragments[cid] = []
+        elif kind == "TOOL_CALL_ARGS" and cid in self.fragments:
+            chunks = self.fragments[cid]
+            chunks.append(data["delta"])
+            # Publish a complete target early, without decoding a growing file body on every token.
+            step = self.steps[cid]
+            if not step.input and len(chunks) <= 128 and '"' in data["delta"]:
+                try:
+                    partial = from_json("".join(chunks), allow_partial=True)
+                except ValueError:
+                    return
+                if isinstance(partial, dict):
+                    target = {
+                        k: partial[k]
+                        for k in ("file_path", "path", "url")
+                        if isinstance(partial.get(k), str)
+                    }
+                    if target:
+                        await self.update_input(step, target)
+        elif kind == "TOOL_CALL_END" and cid in self.fragments:
+            raw = "".join(self.fragments.pop(cid))
+            try:
+                args = json.loads(raw or "{}")
+            except ValueError:
+                args = raw
+            await self.update_input(self.steps[cid], args)
+        elif kind == "TOOL_CALL_RESULT" and cid in self.steps:
+            await self.finish(cid, data["content"])
 
 
 class AGUIRunner(AgentRunner):
@@ -77,6 +167,10 @@ class AGUIRunner(AgentRunner):
                 }
             ]
 
+        activity = ToolActivity(s, reviewed)
+        if confirmation:
+            await activity.restore()
+
         async with asyncio.timeout(s.settings.run_timeout_s):
             async with httpx.AsyncClient(
                 trust_env=False, timeout=s.settings.stream_idle_s
@@ -95,7 +189,14 @@ class AGUIRunner(AgentRunner):
                             raise RuntimeError("AG-UI 连接在运行结束前关闭")
                         data = event.json()
                         kind = data["type"]
-                        if kind == "TEXT_MESSAGE_CONTENT":
+                        if kind in {
+                            "TOOL_CALL_START",
+                            "TOOL_CALL_ARGS",
+                            "TOOL_CALL_END",
+                            "TOOL_CALL_RESULT",
+                        }:
+                            await activity.event(data)
+                        elif kind == "TEXT_MESSAGE_CONTENT":
                             s.partial_text.append(data["delta"])
                             await s.emit(
                                 "message.delta",
@@ -110,7 +211,7 @@ class AGUIRunner(AgentRunner):
                             await s.recorder.end(model_step, "ok")
                             model_step = None
                         elif kind == "MESSAGES_SNAPSHOT":
-                            await self._sync_messages(s, user, data["messages"], reviewed)
+                            await self._sync_messages(s, user, data["messages"], activity)
                             snapshot_seen = True
                         elif kind == "RUN_ERROR":
                             raise RuntimeError(data.get("message") or "AG-UI 运行失败")
@@ -119,12 +220,14 @@ class AGUIRunner(AgentRunner):
                                 raise RuntimeError("AG-UI 未返回本轮消息记录，请重新发起任务")
                             outcome = data.get("outcome") or {}
                             if outcome.get("type") == "interrupt":
-                                self._ask(s, self._review(s, outcome))
+                                batch = self._review(s, outcome)
+                                await activity.awaiting_review(batch["calls"])
+                                self._ask(s, batch)
                             if outcome.get("type") not in {None, "success"}:
                                 raise RuntimeError(f"AG-UI 未正常结束：{outcome['type']}")
                             return _Outcome("completed", "final_answer")
 
-    async def _sync_messages(self, s, user, snapshot, reviewed):
+    async def _sync_messages(self, s, user, snapshot, activity):
         # The terminal snapshot also includes earlier turns and the pre-approval prefix.
         start = next(i for i, m in enumerate(snapshot) if m["id"] == str(user.id))
         written = len(s.history) - s.history.index(user) - 1
@@ -141,18 +244,14 @@ class AGUIRunner(AgentRunner):
                     c for m in reversed(s.history) for c in m.tool_calls or [] if c["id"] == cid
                 )
                 content = msg["content"]
-                denied = reviewed.get(cid) == "reject"
+                denied = activity.reviewed.get(cid) == "reject"
                 if denied:
                     content = json.dumps(
                         {"error": "rejected_by_user", "message": content}, ensure_ascii=False
                     )
-                step = await s.recorder.start(
-                    "tool_call",
-                    call["name"],
-                    input=json.loads(call["arguments"]),
-                    attributes={"gen_ai.tool.call.id": cid},
-                )
-                await s.recorder.end(step, "rejected" if denied else "ok", output=content)
+                step = await activity.start(cid, call["name"])
+                await activity.update_input(step, json.loads(call["arguments"]))
+                await activity.finish(cid, content)
                 await self._append_message(
                     s, role="tool", content=content, tool_call_id=cid, tool_name=call["name"]
                 )

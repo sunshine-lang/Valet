@@ -24,14 +24,16 @@ import TraceDrawer from '@/components/TraceDrawer.vue'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { formatCost, formatTokens, STOP_REASON_LABELS } from '@/lib/format'
-import type { AgentConfig, Message, ProviderInfo, Run, ToolInfo, WorkspaceFile } from '@/lib/types'
+import type { AgentConfig, Message, ProviderInfo, Run, Step, ToolCall, ToolInfo, WorkspaceFile } from '@/lib/types'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
+import { useTraceStore } from '@/stores/traces'
 
 const route = useRoute()
 const router = useRouter()
 const chat = useChatStore()
 const sessions = useSessionsStore()
+const traces = useTraceStore()
 
 const agentConfig = ref<AgentConfig | null>(null)
 const tools = ref<ToolInfo[]>([])
@@ -211,6 +213,47 @@ const groups = computed<RunGroup[]>(() => {
   return out
 })
 
+interface ActivityRow {
+  key: string
+  call: ToolCall
+  result?: { content: string }
+  stepStatus?: Step['status']
+}
+
+const activityRows = computed(() => {
+  const all: Record<string, ActivityRow[]> = {}
+  for (const group of groups.value) {
+    const rows = new Map<string, ActivityRow>()
+    const streamed = new Map<string, ActivityRow>()
+    const steps = group.run ? traces.traces[group.run.id]?.steps ?? [] : []
+    for (const step of steps) {
+      const id = step.attributes['gen_ai.tool.call.id']
+      if (step.type !== 'tool_call' || !step.attributes.agui || typeof id !== 'string') continue
+      const row: ActivityRow = {
+        key: step.id,
+        call: { id, name: step.name, arguments: JSON.stringify(step.input ?? {}) },
+        stepStatus: step.status,
+      }
+      if (step.output != null) {
+        row.result = { content: typeof step.output === 'string' ? step.output : JSON.stringify(step.output) }
+      }
+      rows.set(row.key, row)
+      streamed.set(id, row)
+    }
+    for (const message of group.assistant) {
+      for (const call of message.tool_calls ?? []) {
+        const ownerKey = `${message.id}:${call.id}`
+        const row: ActivityRow = streamed.get(call.id) ?? { key: ownerKey, call }
+        row.call = call
+        row.result = toolResults.value[ownerKey] ?? row.result
+        rows.set(row.key, row)
+      }
+    }
+    all[group.key] = [...rows.values()]
+  }
+  return all
+})
+
 const latestRunId = computed(() => chat.runs.at(-1)?.id ?? null)
 
 function isLive(g: RunGroup) {
@@ -224,7 +267,7 @@ function isWorking(g: RunGroup) {
 }
 
 function hasActivityBody(g: RunGroup) {
-  if (g.assistant.some((m) => m.reasoning || (m.tool_calls?.length ?? 0) > 0)) return true
+  if (activityRows.value[g.key]?.length || g.assistant.some((m) => m.reasoning)) return true
   return chat.thinking?.runId === g.run?.id
 }
 
@@ -423,15 +466,16 @@ watch(
                     </button>
                     <MarkdownText v-show="thinkingOpen(m.id, false)" :source="m.reasoning" class="mt-1 text-[12px] leading-6 text-muted-foreground/80" />
                   </div>
-                  <ToolCallCard
-                    v-for="tc in m.tool_calls ?? []"
-                    :key="tc.id"
-                    :call="tc"
-                    :result="toolResults[`${m.id}:${tc.id}`]"
-                    :awaiting="chat.pending?.tool_call_id === tc.id && g.run?.id === latestRunId && g.assistant.at(-1)?.id === m.id"
-                    :live="isLive(g)"
-                  />
                 </template>
+                <ToolCallCard
+                  v-for="row in activityRows[g.key]"
+                  :key="row.key"
+                  :call="row.call"
+                  :result="row.result"
+                  :step-status="row.stepStatus"
+                  :awaiting="chat.pending?.tool_call_id === row.call.id && chat.pending?.run_id === g.run?.id"
+                  :live="isLive(g)"
+                />
                 <div v-if="chat.thinking && g.run && chat.thinking.runId === g.run.id" class="text-[13px] text-muted-foreground">
                   <button type="button" class="inline-flex items-center gap-1 py-0.5 hover:text-foreground/70" @click="toggleThinking(`live:${g.run.id}`, true)">
                     <ChevronDownIcon v-if="thinkingOpen(`live:${g.run.id}`, true)" class="size-3.5" />

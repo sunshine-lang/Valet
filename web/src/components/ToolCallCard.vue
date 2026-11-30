@@ -1,18 +1,49 @@
 <script setup lang="ts">
-import { ChevronRightIcon, LoaderCircleIcon, WrenchIcon } from '@lucide/vue'
+import { ChevronRightIcon, FilePenLineIcon, FileTextIcon, GlobeIcon, LoaderCircleIcon, WrenchIcon } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import JsonBlock from '@/components/JsonBlock.vue'
 import { parseJson } from '@/lib/format'
-import type { Message, ToolCall } from '@/lib/types'
+import type { StepStatus, ToolCall } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
-const props = defineProps<{ call: ToolCall; result?: Message; awaiting?: boolean; live?: boolean }>()
+const props = defineProps<{ call: ToolCall; result?: { content: string }; stepStatus?: StepStatus; awaiting?: boolean; live?: boolean }>()
 const open = ref(false)
+
+const actions: Record<string, string> = {
+  read_file: '查看文件', write_file: '写入文件', edit_file: '修改文件', str_replace: '修改文件',
+  ls: '查看目录', glob: '查找文件', grep: '搜索文件内容', web_fetch: '读取网页',
+  double_number: '计算翻倍', save_note: '保存便签',
+}
+const args = computed(() => parseJson(props.call.arguments))
+const target = computed(() => {
+  if (!args.value || typeof args.value !== 'object') return ''
+  const a = args.value as Record<string, unknown>
+  const value = a.file_path ?? a.path ?? a.url ?? a.pattern
+  if (typeof value === 'string' && value) {
+    if (/^https?:\/\//i.test(value)) {
+      try {
+        const url = new URL(value)
+        return url.host + (url.pathname === '/' ? '' : url.pathname)
+      } catch { return value }
+    }
+    return value
+  }
+  if (props.call.name === 'double_number' && typeof a.number === 'number') return String(a.number)
+  if (props.call.name === 'save_note' && typeof a.text === 'string') return a.text
+  return ''
+})
+const icon = computed(() => {
+  if (['write_file', 'edit_file', 'str_replace'].includes(props.call.name)) return FilePenLineIcon
+  if (props.call.name === 'read_file') return FileTextIcon
+  if (props.call.name === 'web_fetch') return GlobeIcon
+  return WrenchIcon
+})
 
 const parsedResult = computed(() => (props.result ? parseJson(props.result.content) : null))
 
 const status = computed(() => {
   if (props.awaiting) return 'pending'
+  if (props.stepStatus && ['error', 'rejected', 'cancelled', 'timeout', 'blocked'].includes(props.stepStatus)) return props.stepStatus
   if (!props.result) return props.live ? 'running' : 'cancelled'
   const r = parsedResult.value as Record<string, unknown> | null
   if (r && typeof r === 'object' && 'error' in r) {
@@ -61,11 +92,13 @@ const errorMessage = computed(() => {
   <div>
     <button
       class="inline-flex max-w-full items-center gap-1.5 py-0.5 text-left text-[12px] text-muted-foreground/80 transition-colors hover:text-muted-foreground"
+      :aria-expanded="open"
       @click="open = !open"
     >
       <LoaderCircleIcon v-if="status === 'running'" class="size-3 shrink-0 animate-spin" />
-      <WrenchIcon v-else class="size-3 shrink-0" />
-      <span class="font-mono">{{ call.name }}</span>
+      <component :is="icon" v-else class="size-3 shrink-0" />
+      <span class="shrink-0">{{ actions[call.name] ?? call.name }}</span>
+      <span v-if="target" class="truncate text-foreground/80" :title="target">{{ target }}</span>
       <span>·</span>
       <span>{{ statusLabel }}</span>
       <ChevronRightIcon :class="cn('size-3 shrink-0 transition-transform', open && 'rotate-90')" />
@@ -73,7 +106,7 @@ const errorMessage = computed(() => {
     </button>
     <div v-if="open" class="mt-1.5 space-y-2 pl-4">
       <div>
-        <div class="mb-1 text-[11px] font-medium text-muted-foreground">参数</div>
+        <div class="mb-1 text-[11px] font-medium text-muted-foreground">参数 · {{ call.name }}</div>
         <JsonBlock :value="call.arguments" />
       </div>
       <div v-if="result">

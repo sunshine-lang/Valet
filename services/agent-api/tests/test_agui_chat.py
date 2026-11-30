@@ -48,7 +48,20 @@ async def test_chat_card_resumes_same_interrupt_once(tmp_path, monkeypatch, choi
                 ]
             )
             outcome = {"type": "success"}
+        if "resume" not in body:
+            live = [
+                {"type": "TOOL_CALL_START", "toolCallId": "tc1", "toolCallName": "save_note"},
+                {"type": "TOOL_CALL_ARGS", "toolCallId": "tc1", "delta": '{"text":"test"}'},
+                {"type": "TOOL_CALL_END", "toolCallId": "tc1"},
+            ]
+        else:
+            # Adapters may announce the same call again on resume.
+            live = [
+                {"type": "TOOL_CALL_START", "toolCallId": "tc1", "toolCallName": "save_note"},
+                {"type": "TOOL_CALL_RESULT", "toolCallId": "tc1", "content": decision},
+            ]
         events = [
+            *live,
             {"type": "MESSAGES_SNAPSHOT", "messages": history},
             {"type": "RUN_FINISHED", "outcome": outcome},
         ]
@@ -81,7 +94,14 @@ async def test_chat_card_resumes_same_interrupt_once(tmp_path, monkeypatch, choi
         ) as client,
     ):
         sid = await new_session(client)
-        run = finished_run(await send(client, sid, "save test"))
+        events = await send(client, sid, "save test")
+        start = next(i for i, (name, _) in enumerate(events) if name == "step.started")
+        args = next(i for i, (name, _) in enumerate(events) if name == "step.updated")
+        saved = next(i for i, (name, _) in enumerate(events) if name == "message.completed")
+        assert start < args < saved
+        assert events[start][1]["name"] == "save_note"
+        assert events[args][1]["input"] == {"text": "test"}
+        run = finished_run(events)
         assert run["status"] == "awaiting_confirmation"
         detail = (await client.get(f"/api/sessions/{sid}")).json()
         assert detail["pending_confirmation"]["tool_call_id"] == "tc1"
@@ -105,6 +125,11 @@ async def test_chat_card_resumes_same_interrupt_once(tmp_path, monkeypatch, choi
         assert [m["role"] for m in detail["messages"]] == ["user", "assistant", "tool", "assistant"]
         receipt = detail["messages"][2]
         assert receipt["tool_call_id"] == "tc1"
+        trace = (await client.get(f"/api/runs/{run['id']}")).json()
+        steps = [step for step in trace["steps"] if step["type"] == "tool_call"]
+        assert len(steps) == trace["run"]["tool_calls"] == 1
+        assert steps[0]["id"] == events[start][1]["id"]
+        assert steps[0]["status"] == ("rejected" if choice == "reject" else "ok")
         if decision == "reject":
             assert json.loads(receipt["content"])["error"] == "rejected_by_user"
         else:

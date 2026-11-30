@@ -242,6 +242,7 @@ export type StreamEvent =
   | { event: 'message.delta'; data: { run_id: string; text: string } }
   | { event: 'message.thinking'; data: { run_id: string; text: string } }
   | { event: 'message.completed'; data: Message }
+  | { event: 'step.updated'; data: Step }
   | { event: 'step.started'; data: Step }
   | { event: 'step.completed'; data: Step }
   | { event: 'confirmation.required'; data: PendingConfirmation }

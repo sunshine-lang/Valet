@@ -96,6 +96,7 @@ export const useChatStore = defineStore('chat', () => {
           thinking.value = null
         }
         break
+      case 'step.updated':
       case 'step.started':
       case 'step.completed':
         traces.upsertStep(e.data)
@@ -135,7 +136,7 @@ export const useChatStore = defineStore('chat', () => {
   /** 用户切到别的会话后，旧会话的流仍在继续：追踪照常记录，但不再写入当前对话。 */
   function handlerFor(sid: string) {
     return (e: StreamEvent) => {
-      if (e.event === 'step.started' || e.event === 'step.completed') traces.upsertStep(e.data)
+      if (e.event === 'step.started' || e.event === 'step.updated' || e.event === 'step.completed') traces.upsertStep(e.data)
       else if (e.event === 'run.finished') traces.upsertRun(e.data)
       if (sessionId.value === sid) handle(e)
     }
