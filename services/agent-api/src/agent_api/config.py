@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     database_url: str = f"sqlite+aiosqlite:///{REPO_ROOT / '.valet' / 'valet.db'}"
     web_origin: str = "http://localhost:5173"
+    # web_fetch 默认拒绝本机、内网和保留网段。用了 fake-IP 代理（域名全部解析到
+    # 198.18.0.0/15）或需要读取内网页面时打开。云元数据地址无论如何都拒绝。
+    web_fetch_allow_private: bool = False
     display_timezone: str = "Asia/Shanghai"
     # 文件工具的项目根。空字符串表示当前仓库；测试可改成临时目录。
     workspace_root: str = ""

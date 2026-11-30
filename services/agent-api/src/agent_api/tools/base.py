@@ -20,6 +20,7 @@ class ToolContext:
     skills_dir: Path | None = None
     user_skills_dir: Path | None = None
     installed_skills: list[str] | None = None
+    processes: Any = None
 
 
 class Tool:

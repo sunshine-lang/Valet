@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from agent_api.config import get_settings
 from agent_api.tools.base import Tool, ToolContext, ToolError
+from agent_api.tools.web_fetch import WebFetch
 
 _WEATHER = {
     0: "晴",
@@ -177,4 +178,4 @@ async def _tavily(query: str, count: int, api_key: str) -> dict[str, Any]:
     }
 
 
-LIVE_TOOLS: list[Tool] = [GetWeather(), WebSearch()]
+LIVE_TOOLS: list[Tool] = [GetWeather(), WebSearch(), WebFetch()]

@@ -71,6 +71,7 @@ class TraceRecorder:
         self.exporter = exporter
         self._seq = 0
         self.open_step: Step | None = None
+        self.open_steps: dict[str, Step] = {}
 
     def init_seq(self, last_seq: int) -> None:
         self._seq = last_seq
@@ -99,6 +100,7 @@ class TraceRecorder:
         await self.db.commit()
         if status == "running":
             self.open_step = step
+            self.open_steps[str(step.id)] = step
         await self.emit("step.started", serialize_step(step))
         return step
 
@@ -134,6 +136,7 @@ class TraceRecorder:
             self.run.tool_calls += 1
         if self.open_step is step:
             self.open_step = None
+        self.open_steps.pop(str(step.id), None)
         await self.db.commit()
         await self.emit("step.completed", serialize_step(step))
         await self.exporter.on_step_end(self.run, step)

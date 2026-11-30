@@ -25,6 +25,7 @@ from agent_api.models import AgentConfig, ChatSession, Message, Run, Step
 from agent_api.skills import Skill, load_catalog
 from agent_api.tools import ToolContext, ToolError, ToolRegistry
 from agent_api.tools.files import FILE_GUIDE, FILE_TOOL_NAMES
+from agent_api.tools.processes import ProcessManager
 from agent_api.tracing import TraceExporter, TraceRecorder
 from agent_api.tracing.recorder import Emit
 from agent_api.uploads import redact_llm_messages
@@ -169,6 +170,7 @@ class AgentRunner:
         skills_dir: Path | None = None,
         user_skills_dir: Path | None = None,
         environment: Settings | None = None,
+        processes: ProcessManager | None = None,
     ) -> None:
         self.db = db
         self.llm = llm
@@ -178,6 +180,7 @@ class AgentRunner:
         self.skills_dir = skills_dir
         self.user_skills_dir = user_skills_dir
         self.environment = environment or get_settings()
+        self.processes = processes or ProcessManager()
 
     async def execute(
         self,
@@ -233,6 +236,7 @@ class AgentRunner:
                     skills_dir=self.skills_dir,
                     user_skills_dir=self.user_skills_dir,
                     installed_skills=settings.installed_skills,
+                    processes=self.processes,
                 ),
                 history=history,
                 emit=emit,
@@ -260,9 +264,11 @@ class AgentRunner:
                         error=f"模型超过 {settings.stream_idle_s} 秒没有新输出",
                     )
             except asyncio.CancelledError:
+                await self.processes.stop_run(run_id)
                 await self._close_open_step(state, "cancelled", "用户取消")
                 await recorder.finish_run("cancelled", stop_reason="user_cancelled")
             except Exception as e:  # noqa: BLE001  # 任何异常都要落成一次失败的运行
+                await self.processes.stop_run(run_id)
                 await db.rollback()
                 await self._close_open_step(state, "error", str(e))
                 await recorder.finish_run("failed", stop_reason="error", error=str(e))
@@ -281,6 +287,7 @@ class AgentRunner:
         return time.monotonic() - s.started >= s.settings.run_timeout_s
 
     async def _finish_on_budget(self, s: _RunState) -> None:
+        await self.processes.stop_run(s.run.id)
         limit = s.settings.run_timeout_s
         await self._guardrail_stop(s, "run_timeout", f"运行已超过 {limit} 秒，停止继续调用工具")
         result = await self._call_llm(s, with_tools=False, note=TIME_BUDGET_NOTE)
@@ -475,10 +482,16 @@ class AgentRunner:
     async def _process_pending_tool_calls(
         self, s: _RunState, confirmation: Confirmation | None
     ) -> None:
-        last_assistant = next((m for m in reversed(s.history) if m.role == "assistant"), None)
-        if last_assistant is None or not last_assistant.tool_calls:
+        assistant_index = next(
+            (index for index in reversed(range(len(s.history)))
+             if s.history[index].role == "assistant"), None
+        )
+        if assistant_index is None:
             return
-        resolved = {m.tool_call_id for m in s.history if m.role == "tool"}
+        last_assistant = s.history[assistant_index]
+        if not last_assistant.tool_calls:
+            return
+        resolved = {m.tool_call_id for m in s.history[assistant_index + 1:] if m.role == "tool"}
         pending = [tc for tc in last_assistant.tool_calls if tc["id"] not in resolved]
         ready: list[_ReadyTool] = []
         for tc in pending:
@@ -582,28 +595,46 @@ class AgentRunner:
                 allow_outside.reset(token)
             return "ok", output
 
-        outcomes = await asyncio.gather(*(invoke(item) for item in ready))
-        for item, (status, payload) in zip(ready, outcomes, strict=True):
-            step = await s.recorder.start(
+        steps = []
+        for item in ready:
+            steps.append(await s.recorder.start(
                 "tool_call", item.tool.name, input=item.args.model_dump(), attributes=item.attrs
-            )
+            ))
+
+        async def indexed(index, item):
+            return index, await invoke(item)
+
+        tasks = [asyncio.create_task(indexed(index, item)) for index, item in enumerate(ready)]
+        outcomes = [None] * len(ready)
+        try:
+            for done in asyncio.as_completed(tasks):
+                index, (status, payload) = await done
+                outcomes[index] = (status, payload)
+                await s.recorder.end(
+                    steps[index], "ok" if status == "ok" else (
+                        "timeout" if status == "timeout" else "error"
+                    ), output=payload if status == "ok" else None,
+                    error=payload if status != "ok" else None,
+                )
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for item, (status, payload) in zip(ready, outcomes, strict=True):
             if status == "ok":
-                await s.recorder.end(step, "ok", output=payload)
                 await self._append_tool_result(s, item.tc, payload)
                 s.consecutive_failures = 0
                 continue
             if status == "timeout":
-                await s.recorder.end(step, "timeout", error=payload)
                 await self._append_tool_result(
                     s, item.tc, {"error": "timeout", "message": payload}
                 )
             elif status == "tool_error":
-                await s.recorder.end(step, "error", error=payload)
                 await self._append_tool_result(
                     s, item.tc, {"error": "tool_error", "message": payload}
                 )
             else:
-                await s.recorder.end(step, "error", error=payload)
                 await self._append_tool_result(
                     s, item.tc, {"error": "internal_error", "message": "工具内部错误"}
                 )
@@ -689,11 +720,12 @@ class AgentRunner:
         await s.recorder.end(step, "blocked", output={"reason": reason})
 
     async def _close_open_step(self, s: _RunState, status: str, error: str) -> None:
-        step = s.recorder.open_step
-        if step is None:
-            return
-        await s.recorder.end(step, status, error=error)
-        if step.type == "llm_call" and (s.partial_text or s.partial_reasoning):
+        steps = list(s.recorder.open_steps.values())
+        for step in steps:
+            await s.recorder.end(step, status, error=error)
+        if any(step.type == "llm_call" for step in steps) and (
+            s.partial_text or s.partial_reasoning
+        ):
             await self._append_message(
                 s,
                 role="assistant",

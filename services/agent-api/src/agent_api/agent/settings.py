@@ -4,10 +4,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from agent_api.config import get_settings
 from agent_api.llm.providers import find_model
-from agent_api.tools.files import FILE_TOOLS
-from agent_api.tools.live import LIVE_TOOLS
-from agent_api.tools.probes import UTILITY_TOOLS
-from agent_api.tools.skills import SKILL_TOOLS
+from agent_api.tools import default_registry
 
 
 def default_system_prompt(name: str) -> str:
@@ -130,10 +127,6 @@ class AgentSettings(BaseModel):
         90, ge=1, le=300, description="模型流空闲多久视为卡住。持续有输出就不会触发"
     )
     max_consecutive_failures: int = Field(3, ge=1, le=10, description="工具连续失败几次后停止")
-    enabled_tools: list[str] = Field(
-        default_factory=lambda: [
-            t.name for t in (*UTILITY_TOOLS, *LIVE_TOOLS, *FILE_TOOLS, *SKILL_TOOLS)
-        ]
-    )
+    enabled_tools: list[str] = Field(default_factory=lambda: default_registry().names())
     # None 表示当前目录里的技能全部可用。设成列表后，只把列出的技能交给模型。
     installed_skills: list[str] | None = None

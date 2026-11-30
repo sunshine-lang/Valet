@@ -11,7 +11,7 @@ from agent_api.workspace import Workspace, WorkspaceError
 ActionClass = Literal["read", "write", "network", "command"]
 VerdictKind = Literal["allow", "confirm", "block"]
 
-FILE_READ = frozenset({"ls", "read_file"})
+FILE_READ = frozenset({"ls", "read_file", "glob", "grep"})
 FILE_WRITE = frozenset({"write_file", "str_replace"})
 
 
@@ -35,15 +35,29 @@ def classify(
             return Verdict("confirm", "network", "联网需要你授权")
         return ALLOW
     if permission == "command":
-        if mode == "full":
+        if tool.name == "process" and getattr(args, "action", "") != "write":
             return ALLOW
-        return Verdict("confirm", "command", "运行命令需要你授权")
+        outside = False
+        if tool.name == "exec_command":
+            if workspace is None:
+                return Verdict("block", reason="当前没有项目目录")
+            try:
+                located = workspace.locate(str(getattr(args, "cwd", "/")))
+            except WorkspaceError as error:
+                return Verdict("block", reason=str(error))
+            if located.denied:
+                return Verdict("block", reason=located.denied)
+            outside = located.outside
+        if mode == "full":
+            return Verdict("allow", "command", outside=outside)
+        return Verdict("confirm", "command", "在后端主机运行命令需要你授权（当前未隔离）",
+                       outside=outside)
     if tool.name not in FILE_READ and tool.name not in FILE_WRITE:
         return ALLOW
     if workspace is None:
         return Verdict("block", reason="当前没有项目目录")
 
-    raw = "/" if tool.name == "ls" else str(getattr(args, "path", "") or "/")
+    raw = str(getattr(args, "path", "") or "/")
     try:
         located = workspace.locate(raw)
     except WorkspaceError as error:
