@@ -96,11 +96,11 @@ async def health(request: Request) -> dict[str, Any]:
         provider=current.provider, api_base=current.api_base, api_key=current.api_key,
         settings=settings,
     )
-    configured = bool(key and base)
+    configured = bool(settings.ag_ui_agent_url or (key and base))
     return {
         "ok": True,
         "name": settings.agent_name,
-        "llm_provider": current.provider,
+        "llm_provider": "ag-ui" if settings.ag_ui_agent_url else current.provider,
         "llm_configured": configured,
         "model": current.model,
         "setup_message": None if configured else MODEL_SETUP_MESSAGE,

@@ -4,6 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from agent_api.agent.agui import AGUIRunner
 from agent_api.agent.loop import AgentRunner
 from agent_api.agent.runs import (
     RunManager,
@@ -60,7 +61,8 @@ def create_app(
         skills_dir = resolve_skills_dir(settings)
         user_skills_dir = resolve_user_skills_dir(settings)
         processes = ProcessManager()
-        runner = AgentRunner(
+        runner_class = AGUIRunner if settings.ag_ui_agent_url else AgentRunner
+        runner = runner_class(
             db,
             llm or build_llm(settings),
             tools,

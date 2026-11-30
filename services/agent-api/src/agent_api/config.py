@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     # 空字符串表示用仓库下的 skills；用户自己安装的技能在 data/skills
     skills_dir: str = ""
     user_skills_dir: str = ""
+    ag_ui_agent_url: str = ""
     mcp_stdio_server: MCPStdioServer | None = None
 
 

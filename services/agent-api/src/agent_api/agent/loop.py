@@ -272,13 +272,7 @@ class AgentRunner:
             pending = None
             try:
                 state.cancellation.check()
-                require_credentials(
-                    provider=settings.provider, api_base=settings.api_base,
-                    api_key=settings.api_key, settings=self.environment,
-                )
-                if confirmation is not None:
-                    await self._process_pending_tool_calls(state, confirmation)
-                outcome = await self._loop(state)
+                outcome = await self._execute_turn(state, confirmation)
             except _Paused as pause:
                 pending = pause
                 outcome = _Outcome("awaiting_confirmation", "confirmation_required")
@@ -319,6 +313,15 @@ class AgentRunner:
             await recorder.finish_run(
                 outcome.status, stop_reason=outcome.reason, error=outcome.error
             )
+
+    async def _execute_turn(self, s: _RunState, confirmation: Confirmation | None) -> _Outcome:
+        require_credentials(
+            provider=s.settings.provider, api_base=s.settings.api_base,
+            api_key=s.settings.api_key, settings=self.environment,
+        )
+        if confirmation is not None:
+            await self._process_pending_tool_calls(s, confirmation)
+        return await self._loop(s)
 
     def _available_skills(self, s: _RunState) -> list[Skill]:
         """内置技能人人都有。市场上的技能要单独安装后才交给模型。外部安装的技能直接可用。"""

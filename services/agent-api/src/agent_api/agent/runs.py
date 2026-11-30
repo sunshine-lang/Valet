@@ -89,6 +89,8 @@ class RunManager:
 
     async def configured_settings(self) -> AgentSettings:
         settings = await load_agent_settings(self.db, self.environment)
+        if self.environment.ag_ui_agent_url:
+            return settings
         require_credentials(
             provider=settings.provider,
             api_base=settings.api_base,
@@ -121,6 +123,8 @@ class RunManager:
         permission_mode: str | None = None,
     ) -> EventStream | dict[str, Any]:
         settings = await self.configured_settings()
+        if self.environment.ag_ui_agent_url and (attachments or skills):
+            raise RunConflict("AG-UI 实验目前支持文本消息；附件和指定技能需使用原生运行模式。")
         if effort in {"off", "low", "medium", "high", "max"}:
             settings = settings.model_copy(update={"thinking_effort": effort})
         async with self.db.sessionmaker() as s:
@@ -152,6 +156,8 @@ class RunManager:
             )
             for prev in active:
                 if prev.status == "running" and prev.id in self._tasks:
+                    if self.environment.ag_ui_agent_url:
+                        raise RunConflict("请等待当前 AG-UI 运行结束，再发送下一条消息。")
                     return await self._steer(s, prev, session, text, stored, skills)
                 await self._supersede(s, prev)
 
