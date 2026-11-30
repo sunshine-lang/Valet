@@ -111,6 +111,7 @@ pnpm dev --host 127.0.0.1 --strictPort
 | `BOCHA_API_KEY` / `TAVILY_API_KEY` | 联网搜索二选一；未配置时搜索工具会返回错误 |
 | `DATABASE_URL` | 默认使用仓库 `.valet/valet.db`；也可配置 PostgreSQL |
 | `WEB_ORIGIN` | 前端 CORS 来源，默认 `http://localhost:5173` |
+| `WEB_FETCH_ALLOW_PRIVATE` | 默认 `false`：`web_fetch` 拒绝本机、内网与保留网段（含重定向目标，云元数据地址始终拒绝）；使用 fake-IP 代理或需读取内网页面时设为 `true` |
 
 需要 PostgreSQL 时，在 `.env` 中填写以下连接地址，并先运行 `docker compose up -d`：
 
