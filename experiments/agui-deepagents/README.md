@@ -36,29 +36,47 @@ npm run dev
 | 保存便签：明天检查构建 | 出现待保存内容，点击批准后写入本次会话的内存 |
 | 保存便签：这个操作要拒绝 | 点击拒绝后，后端跳过工具，模型收到拒绝结果 |
 
-审批使用 Deep Agents 的 `interrupt_on`。页面通过 AG-UI 的 interrupt ID 恢复同一次等待，并将决定传给后端。服务重启会清空会话检查点和便签，刷新页面会开始新的聊天。实验仅供本机单用户使用。Langfuse 的三个环境变量保留在模板中，目前没有加载 SDK 或注册回调。
+审批使用 Deep Agents 的 `interrupt_on`。页面通过 AG-UI 的 interrupt ID 恢复同一次等待，并将决定传给后端。服务将 LangGraph 检查点、审批关联和便签存入本实验目录的 `.valet/agent.sqlite3`。可用 `LAB_STATE_DB` 指定绝对路径。单进程启动；独立示例页面刷新会创建临时聊天，原聊天页的会话 URL 支持刷新恢复。实验仅供本机单用户使用。Langfuse 的三个环境变量保留在模板中，目前没有加载 SDK 或注册回调。
 
 ## 验证
 
-`uv run --locked python -m unittest -v test_lab` 在内存中启动真实 HTTP 适配器和 Deep Agents，使用脚本模型验证聊天、翻倍、批准前零写入、批准保存和拒绝零写入。生产构建使用 `cd web && npm run build`。浏览器中的真实模型验收使用上表的四个输入。
+`uv run --locked python -m unittest -v test_lab` 启动真实 HTTP 适配器和 Deep Agents，在审批用例中用临时 SQLite 文件重建应用，使用脚本模型验证聊天、翻倍、批准前零写入、批准保存和拒绝零写入。生产构建使用 `cd web && npm run build`。浏览器中的真实模型验收使用上表的四个输入。
 
 ## 用 Valet 原聊天页访问实验后端
 
-先按上文启动 Deep Agents 服务（8311）。在这个实验工作树的仓库根目录另开终端启动 Valet 会话 API：
+先启动上文的 Deep Agents 服务（8311）。从仓库根目录启动 Valet API（8000），供设置和旧记录页面使用。
 
 ```sh
 cd services/agent-api
 uv sync --locked
-AG_UI_AGENT_URL=http://127.0.0.1:8311/api/agent DASHSCOPE_MODEL=qwen-plus \
-  uv run --locked uvicorn agent_api.main:app --host 127.0.0.1 --port 8000
+uv run --locked uvicorn agent_api.main:app --host 127.0.0.1 --port 8000
 ```
 
-再从仓库根目录启动原网页，用浏览器打开 <http://127.0.0.1:5312/>：
+另开终端，从仓库根目录启动 Vue 页面：
 
 ```sh
 cd web
 pnpm install --frozen-lockfile
-NODE_OPTIONS=--dns-result-order=ipv4first pnpm dev --host 127.0.0.1 --port 5312 --strictPort
+pnpm dev:agui
 ```
 
-原聊天页沿用 Valet 的会话、工具卡片、审批卡和数据库。接入模式下，Valet 将本轮聊天历史通过 AG-UI 发给 Deep Agents，审批选择带上原中断 ID 恢复；模型和工具由 8311 服务配置。用「本次允许」或「拒绝」测试便签。可在等待确认时刷新并继续，前提是 Deep Agents 进程仍保有检查点。此实验覆盖文本聊天、工具调用和审批；附件、点选技能、运行中插话仍属于原生运行模式。移除 AG_UI_AGENT_URL 并重启 Valet API 即可使用原生模式。
+打开 <http://127.0.0.1:5312/> 并新建聊天。Vue 使用 AG-UI HttpAgent 向 `POST /api/agent` 发请求，本机 Vite 将这条路径原样代理到 8311。新聊天 URL 中的 `ag-…` 就是 Deep Agents 的 threadId。每次发送和恢复审批各有独立 runId。刷新时，页面从 8311 读取已保存的消息和审批；旧 Valet 会话可继续查阅。模型、工具由实验后端配置，附件和点选技能属于后续工作。
+
+在同一聊天里先给模型一个暗号，再让它复述或使用上轮信息调用工具。要求保存一条便签，出现审批卡后刷新，然后停止并用原命令、同一数据库重启 8311。再打开相同聊天 URL，批准或拒绝。已消费的 interruptId 再次提交应返回 HTTP 409。检查工具实际调用次数可在实验目录运行：
+
+```sh
+sqlite3 .valet/agent.sqlite3 'select thread, call_id, text, invocations from notes;'
+```
+
+批准应新增一条便签且 `invocations = 1`；拒绝的工具调用应无记录。重复写入会增加调用计数，即使便签唯一键阻止重复行。
+
+### 真实模型验收记录
+
+2026-11-30，用 Chrome 和百炼 `qwen-plus` 在原聊天页完成四轮对话。第二轮只发送新问题，模型正确复述第一轮的随机验证码。两条保存便签请求分别在等待审批时刷新页面、重启 8311，再用全新浏览器打开原会话 URL。检查点恢复的两个中断 ID 均与重启前一致。
+
+| 决定 | 便签行数 | 按工具调用 ID 核对的实际调用次数 | 重放已消费的审批 |
+| --- | ---: | ---: | --- |
+| 本次允许 | 1 | 1 | HTTP 409 |
+| 拒绝 | 0 | 0 | HTTP 409 |
+
+浏览器记录了六次 `POST /api/agent`：四次新消息、两次审批恢复，threadId 相同，runId 各不相同。测试同时检查没有向旧的发送或审批接口提交。最终四轮均完成，刷新后工具卡和最终答复可见。

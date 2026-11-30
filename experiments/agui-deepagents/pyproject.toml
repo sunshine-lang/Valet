@@ -10,4 +10,5 @@ dependencies = [
     "uvicorn",
     "python-dotenv",
     "httpx[socks]>=0.29.0",
+    "langgraph-checkpoint-sqlite>=3.1.3",
 ]

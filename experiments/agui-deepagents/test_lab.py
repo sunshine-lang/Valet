@@ -1,7 +1,10 @@
 """Exercise the real HTTP adapter and Deep Agents interrupt with scripted model choices."""
 
 import json
+import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -18,48 +21,150 @@ class ScriptedModel(FakeMessagesListChatModel):
 
 class LabTests(unittest.TestCase):
     def events(self, client, thread, messages, **extra):
-        response = client.post("/api/agent", json={
-            "threadId": thread, "runId": str(uuid4()), "messages": messages,
-            "state": {}, "context": [], "tools": [], "forwardedProps": {}, **extra,
-        }, headers={"Accept": "text/event-stream"})
+        response = client.post(
+            "/api/agent",
+            json={
+                "threadId": thread,
+                "runId": str(uuid4()),
+                "messages": messages,
+                "state": {},
+                "context": [],
+                "tools": [],
+                "forwardedProps": {},
+                **extra,
+            },
+            headers={"Accept": "text/event-stream"},
+        )
         response.raise_for_status()
-        events = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
+        events = [
+            json.loads(line[5:])
+            for line in response.text.splitlines()
+            if line.startswith("data:")
+        ]
         self.assertEqual(events[-1]["type"], "RUN_FINISHED", events[-1])
         return events
 
     def test_approval(self):
         for decision in ("approve", "reject"):
-            with self.subTest(decision=decision):
-                thread = str(uuid4())
-                model = ScriptedModel(responses=[
-                    AIMessage(content="", tool_calls=[{"id": "save1", "name": "save_note", "args": {"text": "example"}}]),
-                    AIMessage(content="done"),
-                ])
-                with TestClient(build_app(model)) as client:
-                    notes = client.app.state.notes
-                    user = {"id": "user1", "role": "user", "content": "请保存便签"}
-                    paused = self.events(client, thread, [user])
-                    outcome = paused[-1]["outcome"]
-                    self.assertEqual(outcome["type"], "interrupt")
-                    interrupt, = outcome["interrupts"]
-                    self.assertNotIn((thread, "save1"), notes)
-                    self.events(client, thread, [], resume=[{
-                        "interruptId": interrupt["id"], "status": "resolved",
-                        "payload": {"decisions": [{"type": decision}]},
-                    }])
-                    self.assertEqual(notes.get((thread, "save1")), "example" if decision == "approve" else None)
+            with (
+                self.subTest(decision=decision),
+                tempfile.TemporaryDirectory() as folder,
+            ):
+                db = Path(folder) / "agent.db"
+                thread = "ag-" + str(uuid4())
+                model = ScriptedModel(
+                    responses=[
+                        AIMessage(
+                            content="",
+                            tool_calls=[
+                                {
+                                    "id": "save1",
+                                    "name": "save_note",
+                                    "args": {"text": "example"},
+                                }
+                            ],
+                        )
+                    ]
+                )
+                with TestClient(build_app(model, db)) as client:
+                    paused = self.events(
+                        client,
+                        thread,
+                        [{"id": "user1", "role": "user", "content": "请保存便签"}],
+                    )
+                    (interrupt,) = paused[-1]["outcome"]["interrupts"]
+                with sqlite3.connect(db) as verifier:
+                    self.assertEqual(
+                        verifier.execute("SELECT count(*) FROM notes").fetchone()[0], 0
+                    )
+                # A fresh graph, checkpointer, DB connection and app recover the same interrupt.
+                with TestClient(
+                    build_app(ScriptedModel(responses=[AIMessage(content="done")]), db)
+                ) as client:
+                    restored = client.get("/api/agent/threads/" + thread).json()
+                    self.assertEqual(restored["pending"][0]["id"], interrupt["id"])
+                    self.assertEqual(
+                        restored["turns"][0]["status"], "awaiting_confirmation"
+                    )
+                    resume = [
+                        {
+                            "interruptId": interrupt["id"],
+                            "status": "resolved",
+                            "payload": {"decisions": [{"type": decision}]},
+                        }
+                    ]
+                    self.events(client, thread, [], resume=resume)
+                    duplicate = client.post(
+                        "/api/agent",
+                        json={
+                            "threadId": thread,
+                            "runId": str(uuid4()),
+                            "messages": [],
+                            "tools": [],
+                            "state": {},
+                            "context": [],
+                            "forwardedProps": {},
+                            "resume": resume,
+                        },
+                    )
+                    self.assertEqual(duplicate.status_code, 409)
+                    self.assertEqual(
+                        client.get("/api/agent/threads/" + thread).json()["pending"], []
+                    )
+                with sqlite3.connect(db) as verifier:
+                    receipts = verifier.execute(
+                        "SELECT text,invocations FROM notes WHERE thread=?", (thread,)
+                    ).fetchall()
+                    self.assertEqual(
+                        receipts, [("example", 1)] if decision == "approve" else []
+                    )
+
+    def test_threads_do_not_share_checkpoints(self):
+        model = ScriptedModel(
+            responses=[AIMessage(content="A"), AIMessage(content="B")]
+        )
+        with TestClient(build_app(model)) as client:
+            threads = [client.post("/api/agent/threads").json()["id"] for _ in range(2)]
+            for thread, value in zip(threads, ["first", "second"], strict=True):
+                self.events(
+                    client,
+                    thread,
+                    [{"id": "same-local-id", "role": "user", "content": value}],
+                )
+            for thread, value in zip(threads, ["first", "second"], strict=True):
+                snap = client.get("/api/agent/threads/" + thread).json()
+                self.assertEqual(
+                    [m["content"] for m in snap["messages"] if m["role"] == "user"],
+                    [value],
+                )
+                self.assertEqual(len(snap["turns"]), 1)
 
     def test_chat_and_readonly_tool(self):
-        model = ScriptedModel(responses=[
-            AIMessage(content="你好"),
-            AIMessage(content="", tool_calls=[{"id": "read1", "name": "double_number", "args": {"number": 21}}]),
-            AIMessage(content="42"),
-        ])
+        model = ScriptedModel(
+            responses=[
+                AIMessage(content="你好"),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"id": "read1", "name": "double_number", "args": {"number": 21}}
+                    ],
+                ),
+                AIMessage(content="42"),
+            ]
+        )
         thread = str(uuid4())
         with TestClient(build_app(model)) as client:
-            first = self.events(client, thread, [{"id":"a","role":"user","content":"你好"}])
-            history = [e for e in first if e["type"] == "MESSAGES_SNAPSHOT"][-1]["messages"]
-            self.assertEqual((history[-1]["role"], history[-1]["content"]), ("assistant", "你好"))
-            second = self.events(client, thread, [{"id":"b","role":"user","content":"翻倍"}])
+            first = self.events(
+                client, thread, [{"id": "a", "role": "user", "content": "你好"}]
+            )
+            history = [e for e in first if e["type"] == "MESSAGES_SNAPSHOT"][-1][
+                "messages"
+            ]
+            self.assertEqual(
+                (history[-1]["role"], history[-1]["content"]), ("assistant", "你好")
+            )
+            second = self.events(
+                client, thread, [{"id": "b", "role": "user", "content": "翻倍"}]
+            )
             outputs = [e for e in second if e["type"] == "TOOL_CALL_RESULT"]
             self.assertTrue(any(e["content"] == "42" for e in outputs), outputs)

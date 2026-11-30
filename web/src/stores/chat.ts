@@ -2,6 +2,7 @@ import { acceptHMRUpdate, defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { api, ApiError } from '@/lib/api'
+import * as direct from '@/lib/agui'
 import type { Message, MessageFeedback, PendingConfirmation, Run, StreamEvent } from '@/lib/types'
 import { useSessionsStore } from './sessions'
 import { useTraceStore } from './traces'
@@ -23,7 +24,77 @@ export const useChatStore = defineStore('chat', () => {
   const busy = computed(() => activeRunId.value !== null)
   const runsById = computed(() => Object.fromEntries(runs.value.map((r) => [r.id, r])))
 
+  let reviews: direct.DirectDetail['reviews'] = []
+  let choices: string[] = []
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined
+
+  function retryRestore(id: string, delay: number) {
+    clearTimeout(refreshTimer)
+    refreshTimer = setTimeout(async () => {
+      if (sessionId.value !== id) return
+      try {
+        await restoreDirect(id)
+        if (!sessionsStore.backendOnline || !sessionsStore.llmConfigured) await sessionsStore.checkHealth()
+      } catch (error) { recoverRead(id, error) }
+    }, delay)
+  }
+
+  function recoverRead(id: string, error: unknown) {
+    if (sessionId.value !== id) return
+    if (error instanceof TypeError || (error instanceof direct.AgentRequestError && error.status >= 500)) {
+      retryRestore(id, 1500)
+    } else showError(error)
+  }
+
+  async function restoreDirect(id: string) {
+    const detail = await direct.loadThread(id)
+    if (sessionId.value !== id) return
+    clearTimeout(refreshTimer)
+    messages.value = detail.messages
+    runs.value = detail.runs
+    for (const run of runs.value) {
+      traces.traces[run.id] = { run, steps: detail.steps.filter(step => step.run_id === run.id) }
+    }
+    const latest = runs.value.at(-1)
+    reviews = detail.reviews
+    choices = []
+    pending.value = latest ? direct.approval(reviews, latest.id, choices) : null
+    activeRunId.value = latest?.status === 'running' ? latest.id : null
+    if (activeRunId.value) {
+      // A refreshed browser can reattach while the server is still finishing a turn.
+      retryRestore(id, 700)
+    }
+  }
+
+  function showError(error: unknown) {
+    toast.error(error instanceof Error ? error.message : '连接中断，请稍后重试')
+  }
+
+  async function runDirect(id: string, run: Run, input: Message | null) {
+    clearTimeout(refreshTimer)
+    const resume = input ? undefined : direct.decisions(reviews, choices)
+    activeRunId.value = run.id
+    pending.value = null
+    try {
+      await direct.execute(id, run, input, resume, step => traces.upsertStep(step), text => {
+        if (sessionId.value === id) handle({ event: 'message.delta', data: { run_id: run.id, text } })
+      })
+    } catch (error) {
+      showError(error)
+    } finally {
+      if (sessionId.value === id) {
+        draft.value = null
+        activeRunId.value = null
+        try { await restoreDirect(id) } catch (error) { recoverRead(id, error) }
+      }
+      void sessionsStore.refresh()
+    }
+  }
+
   function reset() {
+    clearTimeout(refreshTimer)
+    reviews = []
+    choices = []
     sessionId.value = null
     messages.value = []
     runs.value = []
@@ -40,6 +111,10 @@ export const useChatStore = defineStore('chat', () => {
     sessionId.value = id
     loading.value = true
     try {
+      if (direct.directThread(id)) {
+        try { await restoreDirect(id) } catch (error) { recoverRead(id, error) }
+        return
+      }
       const detail = await api.getSession(id)
       if (sessionId.value !== id) return
       messages.value = detail.messages
@@ -158,6 +233,17 @@ export const useChatStore = defineStore('chat', () => {
 
   async function send(text: string, files: File[] = [], skills: string[] = []) {
     const id = await ensureSession()
+    if (direct.directMode) {
+      if (!direct.directThread(id)) return toast.error('此会话来自旧运行时，请新建对话使用 Deep Agents。')
+      if (files.length || skills.length) return toast.error('当前实验支持文本聊天。')
+      if (busy.value || pending.value) return toast.error('请先完成当前运行或审批。')
+      const userId = crypto.randomUUID()
+      const run = direct.row({ id: 'agr-' + crypto.randomUUID(), thread: id, user_id: userId,
+        text, status: 'running', error: null, started_at: new Date().toISOString(), ended_at: null })
+      const input = direct.message(userId, run, 'user', text, messages.value.length + 1)
+      handle({ event: 'run.started', data: { run, user_message: input } })
+      return runDirect(id, run, input)
+    }
     const attachments = await Promise.all(files.map(fileToAttachment))
     const steering = activeRunId.value !== null
     const stream = api.sendMessage(id, text, attachments, skills, permissionMode.value, handlerFor(id))
@@ -176,6 +262,13 @@ export const useChatStore = defineStore('chat', () => {
     const p = pending.value
     const id = sessionId.value
     if (!p || !id) return
+    if (direct.directThread(id)) {
+      if (busy.value) return
+      choices.push(choice === 'reject' ? 'reject' : 'approve')
+      pending.value = direct.approval(reviews, p.run_id, choices)
+      if (pending.value) return
+      return runDirect(id, runsById.value[p.run_id]!, null)
+    }
     pending.value = null
     activeRunId.value = p.run_id
     await consume(id, api.confirm(p.run_id, p.tool_call_id, choice, handlerFor(id)))
@@ -183,11 +276,16 @@ export const useChatStore = defineStore('chat', () => {
 
   async function cancel() {
     if (!activeRunId.value) return
-    await api.cancelRun(activeRunId.value)
+    if (sessionId.value && direct.directThread(sessionId.value)) {
+      await direct.agentRequest('/runs/' + activeRunId.value + '/cancel', { method: 'POST' })
+    } else await api.cancelRun(activeRunId.value)
   }
 
   async function setFeedback(messageId: string, feedback: MessageFeedback | null) {
-    const saved = await api.updateMessageFeedback(messageId, feedback)
+    const saved = sessionId.value && direct.directThread(sessionId.value)
+      ? await direct.agentRequest<{message_id: string; feedback: MessageFeedback | null}>('/threads/' + sessionId.value + '/feedback/' + encodeURIComponent(messageId),
+          { method: 'PUT', body: JSON.stringify(feedback) })
+      : await api.updateMessageFeedback(messageId, feedback)
     const message = messages.value.find((item) => item.id === saved.message_id)
     if (message) message.feedback = saved.feedback
   }

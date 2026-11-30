@@ -10,6 +10,7 @@ const source = await readFile(new URL('../src/stores/chat.ts', import.meta.url),
 // 使用真实 Pinia 更新已有实例；依赖仅替换不涉及本次场景的网络、追踪和提示。
 function loadStore(code, hot) {
   const dependencies = {
+    direct: { directThread: () => false },
     acceptHMRUpdate,
     defineStore,
     computed,

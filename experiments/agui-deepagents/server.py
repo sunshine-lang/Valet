@@ -1,18 +1,38 @@
-"""Local experiment. Launch with uv run uvicorn server:create_app --factory --port 8311."""
+"""Local AG-UI server. A Valet chat ID is the LangGraph checkpoint thread ID."""
 
+import asyncio
+import json
 import os
+import sqlite3
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Annotated
+from uuid import uuid4
 
-from ag_ui_langgraph import LangGraphAgent, add_langgraph_fastapi_endpoint
+from ag_ui.core import RunAgentInput
+from ag_ui.encoder import EventEncoder
+from ag_ui_langgraph import LangGraphAgent
+from ag_ui_langgraph.utils import langchain_messages_to_agui
 from deepagents import create_deep_agent
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from langchain.tools import ToolRuntime, tool
 from langchain_openai import ChatOpenAI
-from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import Field
 
 load_dotenv()
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def config(thread):
+    return {"configurable": {"thread_id": thread}}
 
 
 @tool
@@ -21,33 +41,442 @@ def double_number(number: int) -> int:
     return number * 2
 
 
-def build_app(model):
-    notes: dict[tuple[str, str], str] = {}
-
-    @tool
-    def save_note(text: Annotated[str, Field(min_length=1, max_length=1000)], runtime: ToolRuntime) -> str:
-        """Save a short note in this local session. Requires human approval."""
-        key = (runtime.config["configurable"]["thread_id"], runtime.tool_call_id)
-        return f"已保存便签：{notes.setdefault(key, text)}"
-
-    graph = create_deep_agent(
-        model=model,
-        tools=[double_number, save_note],
-        checkpointer=InMemorySaver(),
-        interrupt_on={"save_note": {"allowed_decisions": ["approve", "reject"]}},
-        system_prompt=(
-            "你是 Valet 独立实验的中文助手。普通聊天直接回答。"
-            "遇到翻倍问题必须调用 double_number；要求保存便签时调用 save_note，"
-            "由系统发起人工确认。只根据工具结果报告成功或拒绝。请简短回答。"
-        ),
+def pending_reviews(state):
+    messages = state.values.get("messages", [])
+    assistant = next(
+        (m for m in reversed(messages) if getattr(m, "tool_calls", None)), None
     )
-    bridge = LangGraphAgent(
-        name="lab", graph=graph, emit_interrupt_outcome=True,
-        enable_legacy_on_interrupt_event=False, emit_raw_events=False,
-    )
-    app = FastAPI(title="Valet AG-UI lab")
-    app.state.notes = notes
-    add_langgraph_fastapi_endpoint(app, bridge, "/api/agent")
+    calls = list(assistant.tool_calls) if assistant else []
+    reviews = []
+    for interrupt in state.interrupts:
+        actions = []
+        for action in interrupt.value["action_requests"]:
+            call = next(
+                c
+                for c in calls
+                if c["name"] == action["name"] and c["args"] == action["args"]
+            )
+            calls.remove(call)
+            actions.append(
+                {"id": call["id"], "name": call["name"], "args": call["args"]}
+            )
+        reviews.append({"id": interrupt.id, "actions": actions})
+    return reviews
+
+
+@asynccontextmanager
+async def transaction(db):
+    """Yield the event loop while LangGraph's async checkpointer owns the SQLite writer."""
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            break
+        except sqlite3.OperationalError as exc:
+            if (
+                exc.sqlite_errorcode & 255 != sqlite3.SQLITE_BUSY
+                or time.monotonic() >= deadline
+            ):
+                raise
+            await asyncio.sleep(0.02)
+    # The short caller transaction contains no awaits after acquiring the writer.
+    try:
+        yield
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def build_app(model, database=":memory:"):
+    @asynccontextmanager
+    async def lifespan(app):
+        db = sqlite3.connect(database, timeout=0.02)
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+          PRAGMA journal_mode=WAL;
+          CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, title TEXT, created_at TEXT, updated_at TEXT);
+          CREATE TABLE IF NOT EXISTS turns(id TEXT PRIMARY KEY, thread TEXT, user_id TEXT, text TEXT,
+            started_at TEXT, ended_at TEXT, status TEXT, error TEXT, UNIQUE(thread,user_id));
+          CREATE INDEX IF NOT EXISTS turns_thread ON turns(thread,started_at);
+          CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY, turn TEXT, rejected TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS notes(thread TEXT, call_id TEXT, text TEXT, invocations INTEGER,
+            PRIMARY KEY(thread, call_id));
+          CREATE TABLE IF NOT EXISTS feedback(thread TEXT, message TEXT, value TEXT, PRIMARY KEY(thread,message));
+        """)
+
+        @tool
+        async def save_note(
+            text: Annotated[str, Field(min_length=1, max_length=1000)],
+            runtime: ToolRuntime,
+        ) -> str:
+            """Save one short note after human approval."""
+            thread = runtime.config["configurable"]["thread_id"]
+            async with transaction(db):
+                saved = db.execute(
+                    """
+                    INSERT INTO notes VALUES(?,?,?,1) ON CONFLICT(thread,call_id)
+                    DO UPDATE SET invocations=invocations+1 RETURNING text
+                """,
+                    (thread, runtime.tool_call_id, text),
+                ).fetchone()[0]
+            return f"已保存便签：{saved}"
+
+        try:
+            async with AsyncSqliteSaver.from_conn_string(str(database)) as saver:
+                graph = create_deep_agent(
+                    model=model,
+                    tools=[double_number, save_note],
+                    checkpointer=saver,
+                    interrupt_on={
+                        "save_note": {"allowed_decisions": ["approve", "reject"]}
+                    },
+                    system_prompt="你是 Valet 中文助手。普通聊天直接回答。翻倍必须调用 double_number；保存便签调用 save_note，由系统审批。只根据工具结果报告成功或拒绝。简短回答。",
+                )
+                bridge = LangGraphAgent(
+                    name="lab",
+                    graph=graph,
+                    emit_interrupt_outcome=True,
+                    enable_legacy_on_interrupt_event=False,
+                    emit_raw_events=False,
+                )
+                app.state.graph, app.state.bridge, app.state.db = graph, bridge, db
+                # A crash between the graph checkpoint and the UI index must not lose an approval.
+                for turn in db.execute(
+                    "SELECT * FROM turns WHERE status='running'"
+                ).fetchall():
+                    state = await graph.aget_state(config(turn["thread"]))
+                    history = state.values.get("messages", [])
+                    finished = (
+                        any(m.id == turn["user_id"] for m in history)
+                        and history[-1].type == "ai"
+                        and not state.next
+                    )
+                    status = (
+                        "awaiting_confirmation"
+                        if state.interrupts
+                        else "completed"
+                        if finished
+                        else "failed"
+                    )
+                    await update_status(
+                        turn["id"],
+                        status,
+                        "运行因服务重启中断" if status == "failed" else None,
+                    )
+                yield
+                await asyncio.gather(*list(active.values()), return_exceptions=True)
+        finally:
+            db.close()
+
+    app = FastAPI(title="Valet AG-UI lab", lifespan=lifespan)
+    active = {}
+    admission = asyncio.Lock()
+
+    async def update_status(turn, status, error=None):
+        db = app.state.db
+        stamp = now()
+        async with transaction(db):
+            db.execute(
+                "UPDATE turns SET status=?, ended_at=?, error=? WHERE id=?",
+                (
+                    status,
+                    None if status == "awaiting_confirmation" else stamp,
+                    error,
+                    turn,
+                ),
+            )
+            db.execute(
+                "UPDATE threads SET updated_at=? WHERE id=(SELECT thread FROM turns WHERE id=?)",
+                (stamp, turn),
+            )
+
+    @app.get("/api/agent/health")
+    def health():
+        return {
+            "ok": True,
+            "name": "Valet",
+            "llm_provider": "ag-ui",
+            "llm_configured": True,
+            "model": getattr(model, "model_name", "test"),
+            "setup_message": None,
+        }
+
+    @app.post("/api/agent/threads")
+    async def create_thread():
+        stamp = now()
+        thread = "ag-" + str(uuid4())
+        db = app.state.db
+        async with transaction(db):
+            db.execute(
+                "INSERT INTO threads VALUES(?,?,?,?)", (thread, "新对话", stamp, stamp)
+            )
+        return dict(
+            db.execute("SELECT * FROM threads WHERE id=?", (thread,)).fetchone()
+        )
+
+    @app.get("/api/agent/threads")
+    async def threads():
+        return [
+            dict(r)
+            for r in app.state.db.execute(
+                "SELECT * FROM threads WHERE id LIKE 'ag-%' ORDER BY updated_at DESC"
+            )
+        ]
+
+    @app.get("/api/agent/threads/{thread}")
+    async def snapshot(thread: str):
+        db = app.state.db
+        session = db.execute("SELECT * FROM threads WHERE id=?", (thread,)).fetchone()
+        if not session:
+            raise HTTPException(404, "会话不存在")
+        state = await app.state.graph.aget_state(config(thread))
+        messages = langchain_messages_to_agui(state.values.get("messages", []))
+        turns = [
+            dict(r)
+            for r in db.execute(
+                "SELECT * FROM turns WHERE thread=? ORDER BY started_at", (thread,)
+            )
+        ]
+        rejected = [
+            cid
+            for r in db.execute(
+                "SELECT rejected FROM attempts JOIN turns ON turn=turns.id WHERE thread=?",
+                (thread,),
+            )
+            for cid in json.loads(r[0])
+        ]
+        return {
+            "session": dict(session),
+            "messages": [
+                m.model_dump(mode="json", by_alias=True, exclude_none=True)
+                for m in messages
+                if m.role in ("user", "assistant", "tool")
+            ],
+            "turns": turns,
+            "pending": pending_reviews(state),
+            "rejected": rejected,
+            "feedback": {
+                r[0]: json.loads(r[1])
+                for r in db.execute(
+                    "SELECT message,value FROM feedback WHERE thread=?", (thread,)
+                )
+            },
+        }
+
+    @app.get("/api/agent/runs")
+    async def list_runs():
+        return [
+            dict(r)
+            for r in app.state.db.execute(
+                "SELECT * FROM turns WHERE thread LIKE 'ag-%' ORDER BY started_at DESC"
+            )
+        ]
+
+    @app.get("/api/agent/runs/{turn}")
+    async def trace(turn: str):
+        record = app.state.db.execute(
+            "SELECT thread FROM turns WHERE id=?", (turn,)
+        ).fetchone()
+        if not record:
+            raise HTTPException(404, "运行不存在")
+        return await snapshot(record["thread"])
+
+    @app.post("/api/agent/runs/{turn}/cancel")
+    async def cancel(turn: str):
+        record = app.state.db.execute(
+            "SELECT thread FROM turns WHERE id=? AND status='running'", (turn,)
+        ).fetchone()
+        task = active.get(record["thread"]) if record else None
+        if task:
+            task.cancel()
+        return {"cancelled": bool(task)}
+
+    @app.delete("/api/agent/threads/{thread}")
+    async def delete_thread(thread: str):
+        async with admission:
+            if thread in active:
+                raise HTTPException(409, "会话仍在执行")
+            await app.state.graph.checkpointer.adelete_thread(thread)
+            db = app.state.db
+            async with transaction(db):
+                db.execute(
+                    "DELETE FROM attempts WHERE turn IN (SELECT id FROM turns WHERE thread=?)",
+                    (thread,),
+                )
+                for table in ("feedback", "notes", "turns"):
+                    db.execute(f"DELETE FROM {table} WHERE thread=?", (thread,))
+                db.execute("DELETE FROM threads WHERE id=?", (thread,))
+
+    @app.put("/api/agent/threads/{thread}/feedback/{message}")
+    async def feedback(thread: str, message: str, request: Request):
+        value = await request.json()
+        db = app.state.db
+        async with transaction(db):
+            db.execute(
+                "INSERT OR REPLACE INTO feedback VALUES(?,?,?)",
+                (thread, message, json.dumps(value)),
+            )
+        return {"message_id": message, "feedback": value}
+
+    @app.post("/api/agent")
+    async def run(body: RunAgentInput, request: Request):
+        db, thread = app.state.db, body.thread_id
+        async with admission:
+            if (
+                thread in active
+                or db.execute(
+                    "SELECT 1 FROM attempts WHERE id=?", (body.run_id,)
+                ).fetchone()
+            ):
+                raise HTTPException(409, "该请求正在执行或已经处理")
+            state = await app.state.graph.aget_state(config(thread))
+            pending = pending_reviews(state)
+            rejected = []
+            if body.resume:
+                answers = {entry.interrupt_id: entry for entry in body.resume}
+                if (
+                    len(answers) != len(body.resume)
+                    or not pending
+                    or set(answers) != {p["id"] for p in pending}
+                ):
+                    raise HTTPException(409, "审批已经处理或已失效")
+                for group in pending:
+                    entry = answers[group["id"]]
+                    decisions = (
+                        entry.payload.get("decisions")
+                        if isinstance(entry.payload, dict)
+                        else None
+                    )
+                    if (
+                        entry.status != "resolved"
+                        or not isinstance(decisions, list)
+                        or len(decisions) != len(group["actions"])
+                    ):
+                        raise HTTPException(422, "审批决定数量不匹配")
+                    for action, decision in zip(
+                        group["actions"], decisions, strict=True
+                    ):
+                        if not isinstance(decision, dict) or decision.get(
+                            "type"
+                        ) not in ("approve", "reject"):
+                            raise HTTPException(422, "不支持的审批决定")
+                        if decision["type"] == "reject":
+                            rejected.append(action["id"])
+                turn = db.execute(
+                    "SELECT id FROM turns WHERE thread=? ORDER BY started_at DESC LIMIT 1",
+                    (thread,),
+                ).fetchone()[0]
+                incoming = []
+            else:
+                if pending:
+                    raise HTTPException(409, "请先处理待审批动作")
+                if not body.messages or body.messages[-1].role != "user":
+                    raise HTTPException(422, "需要一条新的用户消息")
+                user = body.messages[-1]
+                if db.execute(
+                    "SELECT 1 FROM turns WHERE thread=? AND user_id=?",
+                    (thread, user.id),
+                ).fetchone():
+                    raise HTTPException(409, "这条消息已经处理")
+                if not isinstance(user.content, str):
+                    raise HTTPException(422, "当前实验支持文本消息")
+                turn, incoming = body.run_id, [user]
+            stamp = now()
+            async with transaction(db):
+                if not body.resume:
+                    db.execute(
+                        "INSERT OR IGNORE INTO threads VALUES(?,?,?,?)",
+                        (thread, "新对话", stamp, stamp),
+                    )
+                    db.execute(
+                        "UPDATE threads SET title=? WHERE id=? AND NOT EXISTS (SELECT 1 FROM turns WHERE thread=?)",
+                        (user.content[:40], thread, thread),
+                    )
+                    db.execute(
+                        "INSERT INTO turns VALUES(?,?,?,?,?,NULL,'running',NULL)",
+                        (turn, thread, user.id, user.content, stamp),
+                    )
+                else:
+                    db.execute(
+                        "UPDATE turns SET status='running',ended_at=NULL WHERE id=?",
+                        (turn,),
+                    )
+                db.execute(
+                    "INSERT INTO attempts VALUES(?,?,?)",
+                    (body.run_id, turn, json.dumps(rejected)),
+                )
+            clean = body.model_copy(
+                update={
+                    "messages": incoming,
+                    "state": {},
+                    "tools": [],
+                    "context": [],
+                    "forwarded_props": {},
+                }
+            )
+            queue = asyncio.Queue()
+            subscribed = True
+            encoder = EventEncoder(accept=request.headers.get("accept"))
+
+            async def execute():
+                try:
+                    terminal = False
+                    async for event in app.state.bridge.clone().run(clean):
+                        if event.type == "RUN_FINISHED":
+                            final = await app.state.graph.aget_state(config(thread))
+                            await update_status(
+                                turn,
+                                "awaiting_confirmation"
+                                if final.interrupts
+                                else "completed",
+                            )
+                            terminal = True
+                        elif event.type == "RUN_ERROR":
+                            await update_status(turn, "failed", event.message)
+                            terminal = True
+                        if subscribed:
+                            queue.put_nowait(encoder.encode(event))
+                    if not terminal:
+                        raise RuntimeError("AG-UI 流缺少结束事件")
+                except asyncio.CancelledError:
+                    await update_status(turn, "cancelled")
+                    if subscribed:
+                        from ag_ui.core import RunFinishedEvent
+
+                        queue.put_nowait(
+                            encoder.encode(
+                                RunFinishedEvent(
+                                    thread_id=thread,
+                                    run_id=body.run_id,
+                                    outcome={"type": "cancelled"},
+                                )
+                            )
+                        )
+                except Exception as exc:
+                    await update_status(turn, "failed", str(exc))
+                    if subscribed:
+                        from ag_ui.core import RunErrorEvent
+
+                        queue.put_nowait(
+                            encoder.encode(RunErrorEvent(message=str(exc)))
+                        )
+                finally:
+                    active.pop(thread, None)
+                    queue.put_nowait(None)
+
+            active[thread] = asyncio.create_task(execute())
+
+        async def stream():
+            nonlocal subscribed
+            try:
+                while (frame := await queue.get()) is not None:
+                    yield frame
+            finally:
+                subscribed = False
+
+        return StreamingResponse(stream(), media_type=encoder.get_content_type())
+
     return app
 
 
@@ -55,10 +484,21 @@ def create_app():
     key = os.getenv("LAB_MODEL_API_KEY") or os.getenv("DASHSCOPE_API_KEY")
     if not key:
         raise RuntimeError("请在实验目录的 .env 设置 LAB_MODEL_API_KEY。")
-    model = ChatOpenAI(
-        model=os.getenv("LAB_MODEL", "qwen-plus"),
-        api_key=key,
-        base_url=os.getenv("LAB_MODEL_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
-        streaming=True, max_retries=1, timeout=60,
+    database = Path(
+        os.getenv("LAB_STATE_DB", Path(__file__).parent / ".valet" / "agent.sqlite3")
+    ).resolve()
+    database.parent.mkdir(parents=True, exist_ok=True)
+    return build_app(
+        ChatOpenAI(
+            model=os.getenv("LAB_MODEL", "qwen-plus"),
+            api_key=key,
+            base_url=os.getenv(
+                "LAB_MODEL_BASE_URL",
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ),
+            streaming=True,
+            max_retries=1,
+            timeout=60,
+        ),
+        database,
     )
-    return build_app(model)

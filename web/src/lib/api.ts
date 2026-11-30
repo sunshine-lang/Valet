@@ -1,3 +1,4 @@
+import { directMode, directThread, directRun, loadTrace, agentRequest, row } from './agui'
 import type {
   AgentConfig,
   ChatSession,
@@ -95,12 +96,17 @@ export const api = {
     llm_configured: boolean
     model: string
     setup_message: string | null
-  }>('/api/health'),
+  }>(directMode ? '/api/agent/health' : '/api/health'),
 
-  listSessions: () => request<ChatSession[]>('/api/sessions'),
-  createSession: () => request<ChatSession>('/api/sessions', { method: 'POST' }),
+  listSessions: async () => {
+    const legacy = request<ChatSession[]>('/api/sessions')
+    if (!directMode) return legacy
+    const [direct, previous] = await Promise.all([agentRequest<ChatSession[]>('/threads'), legacy.catch(() => [])])
+    return [...direct, ...previous].sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+  },
+  createSession: () => request<ChatSession>(directMode ? '/api/agent/threads' : '/api/sessions', { method: 'POST' }),
   getSession: (id: string) => request<SessionDetail>(`/api/sessions/${id}`),
-  deleteSession: (id: string) => request<void>(`/api/sessions/${id}`, { method: 'DELETE' }),
+  deleteSession: (id: string) => request<void>(directThread(id) ? `/api/agent/threads/${id}` : `/api/sessions/${id}`, { method: 'DELETE' }),
   updateMessageFeedback: (messageId: string, feedback: MessageFeedback | null) =>
     request<{ message_id: string; feedback: MessageFeedback | null }>(
       `/api/messages/${messageId}/feedback`,
@@ -139,7 +145,7 @@ export const api = {
     request<{ installed: string[] }>(`/api/skills/${encodeURIComponent(name)}/uninstall`, {
       method: 'POST',
     }),
-  listFiles: (sessionId: string) =>
+  listFiles: (sessionId: string) => directThread(sessionId) ? Promise.resolve({ files: [] as WorkspaceFile[] }) :
     request<{ files: WorkspaceFile[] }>(`/api/sessions/${sessionId}/files`),
   confirm: (
     runId: string,
@@ -150,12 +156,21 @@ export const api = {
   cancelRun: (runId: string) =>
     request<{ cancelled: boolean }>(`/api/runs/${runId}/cancel`, { method: 'POST' }),
 
-  listRuns: (params: { status?: string; limit?: number; offset?: number } = {}) => {
+  listRuns: async (params: { status?: string; limit?: number; offset?: number } = {}) => {
     const q = new URLSearchParams()
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') q.set(k, String(v))
-    return request<{ total: number; items: Run[] }>(`/api/runs?${q}`)
+    if (!directMode) return request<{ total: number; items: Run[] }>(`/api/runs?${q}`)
+    const end = (params.offset ?? 0) + (params.limit ?? 50)
+    q.set('offset', '0'); q.set('limit', String(end))
+    const [legacy, direct] = await Promise.all([
+      request<{ total: number; items: Run[] }>(`/api/runs?${q}`).catch(() => ({total: 0, items: []})),
+      agentRequest<Parameters<typeof row>[0][]>('/runs'),
+    ])
+    const rows = direct.filter(t => !params.status || t.status === params.status).map(row)
+    return { total: legacy.total + rows.length, items: [...legacy.items, ...rows]
+      .sort((a,b) => b.started_at.localeCompare(a.started_at)).slice(params.offset ?? 0, end) }
   },
-  getRun: (id: string) => request<{ run: Run; steps: Step[] }>(`/api/runs/${id}`),
+  getRun: (id: string) => directRun(id) ? loadTrace(id) : request<{ run: Run; steps: Step[] }>(`/api/runs/${id}`),
 
   getAgentConfig: () =>
     request<{ config: AgentConfig; defaults: AgentConfig; updated_at: string | null }>(
