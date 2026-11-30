@@ -3,10 +3,12 @@ import io
 import uuid
 import zipfile
 
+import pytest
 from conftest import finished_run, new_session, parse_sse, text
 
 from agent_api.config import get_settings
 from agent_api.skills import resolve_skills_dir
+from agent_api.skills.importer import SkillImportError, import_skill_zip
 from agent_api.tools.base import ToolContext
 from agent_api.tools.skills import CreateSkill, ReadSkill
 
@@ -88,12 +90,21 @@ async def test_builtin_skills_are_available_without_a_personal_install(client, f
     assert "pdf" in system
 
 
-def _zip(files: dict[str, str]) -> str:
+def _zip_bytes(files: dict[str, str]) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         for name, content in files.items():
             archive.writestr(name, content)
-    return base64.b64encode(buffer.getvalue()).decode()
+    return buffer.getvalue()
+
+
+def _zip(files: dict[str, str]) -> str:
+    return base64.b64encode(_zip_bytes(files)).decode()
+
+
+def _root_skill(name: str) -> str:
+    """SKILL.md 放在压缩包根目录，没有目录名可以和技能名互相校验。"""
+    return f"---\nname: {name}\ndescription: 演示导入。用户提到演示技能时使用。\n---\n\n# 演示\n"
 
 
 _DEMO_SKILL = """---
@@ -129,6 +140,57 @@ async def test_zip_with_parent_path_is_rejected(client):
         "/api/skills/import", json={"filename": "bad.zip", "data_base64": payload}
     )
     assert resp.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../victim",
+        "../../victim",
+        "..",
+        ".",
+        "a/b",
+        "Demo_Skill",
+        "-lead",
+        "x" * 65,
+    ],
+)
+def test_import_rejects_unsafe_skill_name_before_touching_disk(tmp_path, name):
+    skills = tmp_path / "skills"
+    (skills / "good-skill").mkdir(parents=True)
+    (skills / "good-skill" / "SKILL.md").write_text(_DEMO_SKILL, encoding="utf-8")
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("keep", encoding="utf-8")
+
+    with pytest.raises(SkillImportError):
+        import_skill_zip(_zip_bytes({"SKILL.md": _root_skill(name)}), skills)
+
+    # 技能名曾直接拼进目标路径并先删掉同名旧目录；现在邻居目录和已有技能都必须原样保留。
+    assert (victim / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert (skills / "good-skill" / "SKILL.md").is_file()
+    assert sorted(item.name for item in skills.iterdir()) == ["good-skill"]
+    assert sorted(item.name for item in tmp_path.iterdir()) == ["skills", "victim"]
+
+
+def test_import_accepts_root_level_skill_md(tmp_path):
+    skill = import_skill_zip(_zip_bytes({"SKILL.md": _root_skill("demo-skill")}), tmp_path)
+    assert skill.name == "demo-skill"
+    assert (tmp_path / "demo-skill" / "SKILL.md").is_file()
+
+
+async def test_zip_import_with_traversal_name_is_422_and_keeps_neighbours(client, tmp_path):
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("keep", encoding="utf-8")
+
+    resp = await client.post(
+        "/api/skills/import",
+        json={"filename": "evil.zip", "data_base64": _zip({"SKILL.md": _root_skill("../victim")})},
+    )
+
+    assert resp.status_code == 422, resp.text
+    assert "keep" in (victim / "keep.txt").read_text(encoding="utf-8")
 
 
 async def test_create_skill_writes_a_user_skill(tmp_path):
