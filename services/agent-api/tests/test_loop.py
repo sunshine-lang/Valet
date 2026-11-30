@@ -258,8 +258,9 @@ async def test_cancel_running_run(client, fake_llm):
     for _ in range(50):
         await asyncio.sleep(0.02)
         runs = (await client.get("/api/runs", params={"session_id": sid})).json()["items"]
-        if runs:
+        if runs and fake_llm.requests:
             break
+    assert fake_llm.requests, "模型步骤已经开始后再验证中途取消"
     resp = await client.post(f"/api/runs/{runs[0]['id']}/cancel")
     assert resp.json() == {"cancelled": True}
 

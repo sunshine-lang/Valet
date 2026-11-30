@@ -5,16 +5,22 @@ import contextlib
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, NoReturn
+from typing import Any, Literal, NamedTuple, NoReturn
 
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent_api.agent.context import PRUNE_NOTE, prune_history, serialize_message, to_llm_messages
+from agent_api.agent.context import (
+    CONTEXT_CHAR_BUDGET,
+    PRUNE_NOTE,
+    select_history,
+    serialize_message,
+    to_llm_messages,
+)
 from agent_api.agent.guardrails import Guardrails
 from agent_api.agent.settings import AgentSettings
 from agent_api.config import Settings, get_settings
@@ -22,7 +28,7 @@ from agent_api.db import Database
 from agent_api.llm import LLMClient, LLMRequest, LLMResult, TextDelta, ThinkingDelta, estimate_cost
 from agent_api.llm.providers import require_credentials, resolve_credentials
 from agent_api.models import AgentConfig, ChatSession, Message, Run, Step
-from agent_api.skills import Skill, load_catalog
+from agent_api.skills import Skill, load_catalog, resolve_catalog
 from agent_api.tools import ToolContext, ToolError, ToolRegistry
 from agent_api.tools.files import FILE_GUIDE, FILE_TOOL_NAMES
 from agent_api.tools.processes import ProcessManager
@@ -97,6 +103,43 @@ class SteeringInbox:
         return self._items.pop(0)
 
 
+class RunCancellation:
+    """取消可以随时登记，只在等待模型或工具时打断协程，保留数据库写入的完整性。"""
+
+    def __init__(self) -> None:
+        self.requested = False
+        self.closed = False
+        self._waiting: asyncio.Task | None = None
+
+    def request(self) -> bool:
+        if self.closed:
+            return False
+        if not self.requested:
+            self.requested = True
+            if self._waiting is not None:
+                self._waiting.cancel()
+        return True
+
+    def check(self) -> None:
+        if self.requested:
+            raise asyncio.CancelledError
+
+    @contextlib.contextmanager
+    def interruptible(self) -> Iterator[None]:
+        self.check()
+        self._waiting = asyncio.current_task()
+        try:
+            yield
+        finally:
+            self._waiting = None
+
+
+class _Outcome(NamedTuple):
+    status: str
+    reason: str
+    error: str | None = None
+
+
 @dataclass
 class _RunState:
     db: AsyncSession
@@ -106,19 +149,13 @@ class _RunState:
     guard: Guardrails
     ctx: ToolContext
     history: list[Message]
+    cancellation: RunCancellation
     emit: Emit
     inbox: SteeringInbox | None = None
     started: float = field(default_factory=time.monotonic)
     consecutive_failures: int = 0
     partial_text: list[str] = field(default_factory=list)
     partial_reasoning: list[str] = field(default_factory=list)
-
-
-class _PauseMark:
-    """这个工具要等用户确认，先把前面已经准备好的工具跑完。"""
-
-
-_PAUSE = _PauseMark()
 
 
 @dataclass
@@ -131,7 +168,9 @@ class _ReadyTool:
 
 
 class _Paused(Exception):
-    """有工具调用在等待用户确认，本段执行到此为止。"""
+    def __init__(self, payload: dict[str, Any], attributes: dict[str, Any]) -> None:
+        self.payload = payload
+        self.attributes = attributes
 
 
 class _StreamIdle(Exception):
@@ -139,20 +178,6 @@ class _StreamIdle(Exception):
 
     def __init__(self, had_text: bool) -> None:
         self.had_text = had_text
-
-
-async def _next_llm_event(agen: AsyncIterator[Any], idle_s: float) -> Any | None:
-    """取下一个流事件。流结束返回 None；超过 idle_s 没有新事件则抛出 TimeoutError。"""
-    task = asyncio.ensure_future(agen.__anext__())
-    try:
-        return await asyncio.wait_for(asyncio.shield(task), timeout=idle_s)
-    except TimeoutError:
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
-            await task
-        raise
-    except StopAsyncIteration:
-        return None
 
 
 def _json(data: Any) -> str:
@@ -188,6 +213,7 @@ class AgentRunner:
         emit: Emit,
         confirmation: Confirmation | None = None,
         inbox: SteeringInbox | None = None,
+        cancellation: RunCancellation | None = None,
     ) -> None:
         async with self.db.sessionmaker() as db:
             run = await db.get(Run, run_id)
@@ -239,84 +265,96 @@ class AgentRunner:
                     processes=self.processes,
                 ),
                 history=history,
+                cancellation=cancellation or RunCancellation(),
                 emit=emit,
                 inbox=inbox,
             )
+            pending = None
             try:
+                state.cancellation.check()
                 require_credentials(
                     provider=settings.provider, api_base=settings.api_base,
                     api_key=settings.api_key, settings=self.environment,
                 )
                 if confirmation is not None:
                     await self._process_pending_tool_calls(state, confirmation)
-                await self._loop(state)
-            except _Paused:
-                await recorder.finish_run(
-                    "awaiting_confirmation", stop_reason="confirmation_required"
-                )
+                outcome = await self._loop(state)
+            except _Paused as pause:
+                pending = pause
+                outcome = _Outcome("awaiting_confirmation", "confirmation_required")
             except _StreamIdle as stalled:
                 if stalled.had_text:
-                    await recorder.finish_run("completed", stop_reason="stream_idle")
+                    outcome = _Outcome("completed", "stream_idle")
                 else:
-                    await recorder.finish_run(
-                        "failed",
-                        stop_reason="stream_idle",
-                        error=f"模型超过 {settings.stream_idle_s} 秒没有新输出",
-                    )
+                    error = f"模型超过 {settings.stream_idle_s} 秒没有新输出"
+                    outcome = _Outcome("failed", "stream_idle", error)
             except asyncio.CancelledError:
+                outcome = _Outcome("cancelled", "user_cancelled")
+            except Exception as exc:  # noqa: BLE001
+                if not db.is_active:
+                    await db.rollback()
+                    await db.refresh(run)
+                    for step in recorder.open_steps.values():
+                        await db.refresh(step)
+                outcome = _Outcome("failed", "error", str(exc))
+
+            # 从这里开始写入最终状态，之后到达的取消不会覆盖已经决定的结果。
+            state.cancellation.closed = True
+            if state.cancellation.requested:
+                outcome = _Outcome("cancelled", "user_cancelled")
+            if outcome.status in {"failed", "cancelled"}:
                 await self.processes.stop_run(run_id)
-                await self._close_open_step(state, "cancelled", "用户取消")
-                await recorder.finish_run("cancelled", stop_reason="user_cancelled")
-            except Exception as e:  # noqa: BLE001  # 任何异常都要落成一次失败的运行
-                await self.processes.stop_run(run_id)
-                await db.rollback()
-                await self._close_open_step(state, "error", str(e))
-                await recorder.finish_run("failed", stop_reason="error", error=str(e))
+                if outcome.status == "cancelled":
+                    await self._close_open_step(state, "cancelled", "用户取消")
+                elif outcome.error:
+                    await self._close_open_step(state, "error", outcome.error)
+            if outcome.status == "awaiting_confirmation" and pending is not None:
+                # 卡片可见时，运行和这次待确认调用已经一起落库。
+                run.status, run.stop_reason = outcome.status, outcome.reason
+                step = await recorder.start(
+                    "guardrail", "confirmation_required", input=pending.payload,
+                    attributes=pending.attributes, status="pending",
+                )
+                await emit("confirmation.required", {**pending.payload, "step_id": str(step.id)})
+            await recorder.finish_run(
+                outcome.status, stop_reason=outcome.reason, error=outcome.error
+            )
 
     def _available_skills(self, s: _RunState) -> list[Skill]:
         """内置技能人人都有。市场上的技能要单独安装后才交给模型。外部安装的技能直接可用。"""
-        skills = load_catalog(self.skills_dir, self.user_skills_dir)
-        opted = set(s.settings.installed_skills or [])
-        chosen: dict[str, Skill] = {}
-        for skill in skills:
-            if skill.source == "builtin" or skill.source == "user" or skill.name in opted:
-                chosen[skill.name] = skill
-        return list(chosen.values())
+        catalog = resolve_catalog(load_catalog(self.skills_dir, self.user_skills_dir))
+        return [
+            skill for skill in catalog.values()
+            if skill.is_available(s.settings.installed_skills)
+        ]
 
     def _over_budget(self, s: _RunState) -> bool:
         return time.monotonic() - s.started >= s.settings.run_timeout_s
 
-    async def _finish_on_budget(self, s: _RunState) -> None:
+    async def _finish_on_budget(self, s: _RunState) -> _Outcome:
         await self.processes.stop_run(s.run.id)
         limit = s.settings.run_timeout_s
         await self._guardrail_stop(s, "run_timeout", f"运行已超过 {limit} 秒，停止继续调用工具")
         result = await self._call_llm(s, with_tools=False, note=TIME_BUDGET_NOTE)
         if result.content.strip():
-            await s.recorder.finish_run("completed", stop_reason="run_timeout")
-            return
-        await s.recorder.finish_run(
-            "failed",
-            stop_reason="run_timeout",
-            error=f"运行超过 {limit} 秒，且没有形成回复",
-        )
+            return _Outcome("completed", "run_timeout")
+        return _Outcome("failed", "run_timeout", f"运行超过 {limit} 秒，且没有形成回复")
 
-    async def _loop(self, s: _RunState) -> None:
+    async def _loop(self, s: _RunState) -> _Outcome:
         while True:
+            s.cancellation.check()
             if s.run.llm_calls >= s.settings.max_steps:
                 await self._guardrail_stop(s, "max_steps", f"已达到最大步数 {s.settings.max_steps}")
                 await self._call_llm(s, with_tools=False, note=MAX_STEPS_NOTE)
-                await s.recorder.finish_run("completed", stop_reason="max_steps")
-                return
+                return _Outcome("completed", "max_steps")
             if self._over_budget(s):
-                await self._finish_on_budget(s)
-                return
+                return await self._finish_on_budget(s)
 
             result = await self._call_llm(s, with_tools=True)
             if not result.tool_calls:
                 if await self._absorb_steering(s):
                     continue
-                await s.recorder.finish_run("completed", stop_reason="final_answer")
-                return
+                return _Outcome("completed", "final_answer")
 
             await self._process_pending_tool_calls(s, None)
             if await self._absorb_steering(s):
@@ -327,8 +365,7 @@ class AgentRunner:
                     s, "consecutive_failures", f"工具已连续失败 {s.consecutive_failures} 次"
                 )
                 await self._call_llm(s, with_tools=False, note=FAILURES_NOTE)
-                await s.recorder.finish_run("failed", stop_reason="consecutive_tool_failures")
-                return
+                return _Outcome("failed", "consecutive_tool_failures")
 
     async def _call_llm(self, s: _RunState, *, with_tools: bool, note: str = "") -> LLMResult:
         system_prompt = (
@@ -338,11 +375,12 @@ class AgentRunner:
             system_prompt = f"{system_prompt}\n{FILE_GUIDE}"
         if s.settings.thinking_effort != "off":
             system_prompt = f"{system_prompt}\n\n{THINKING_NOTE}"
-        history, omitted = prune_history(s.history)
-        skill_note = _skill_note(self._available_skills(s), history)
+        selection = select_history(s.history, budget_chars=CONTEXT_CHAR_BUDGET)
+        history = selection.messages
+        skill_note = _skill_note(self._available_skills(s), s.history)
         if skill_note:
             system_prompt = f"{system_prompt}\n\n{skill_note}"
-        if omitted:
+        if selection.omitted_seq_ranges:
             system_prompt = f"{system_prompt}\n\n{PRUNE_NOTE}"
         messages = to_llm_messages(
             system_prompt,
@@ -358,6 +396,10 @@ class AgentRunner:
             s.settings.model,
             input={"messages": traced, "tools": [t["function"]["name"] for t in tools]},
             attributes={
+                "valet.history.budget_chars": CONTEXT_CHAR_BUDGET,
+                "valet.history.omitted_messages": len(s.history) - len(history),
+                "valet.history.omitted_seq_ranges": selection.omitted_seq_ranges,
+                "valet.history.over_budget_chars": selection.over_budget_chars,
                 "gen_ai.operation.name": "chat",
                 "gen_ai.provider.name": s.settings.provider,
                 "gen_ai.request.model": s.settings.model,
@@ -426,7 +468,9 @@ class AgentRunner:
         try:
             while True:
                 try:
-                    event = await _next_llm_event(agen, s.settings.stream_idle_s)
+                    with s.cancellation.interruptible():
+                        async with asyncio.timeout(s.settings.stream_idle_s):
+                            event = await anext(agen, None)
                 except TimeoutError:
                     await self._stall_llm_stream(s, step)
                 if event is None:
@@ -498,17 +542,18 @@ class AgentRunner:
             if s.inbox is not None and s.inbox.pending():
                 await self._skip_tool(s, tc)
                 continue
-            prepared = await self._prepare_tool_call(s, tc, confirmation)
-            if prepared is _PAUSE:
+            try:
+                prepared = await self._prepare_tool_call(s, tc, confirmation)
+            except _Paused:
                 await self._run_ready_tools(s, ready)
-                raise _Paused
-            if isinstance(prepared, _ReadyTool):
+                raise
+            if prepared is not None:
                 ready.append(prepared)
         await self._run_ready_tools(s, ready)
 
     async def _prepare_tool_call(
         self, s: _RunState, tc: dict[str, str], confirmation: Confirmation | None
-    ) -> "_ReadyTool | None | _PauseMark":
+    ) -> _ReadyTool | None:
         call_id, name, raw_args = tc["id"], tc["name"], tc["arguments"]
         attrs = {
             "gen_ai.operation.name": "execute_tool",
@@ -518,9 +563,19 @@ class AgentRunner:
 
         tool = self.registry.get(name)
         if tool is None:
-            await self._tool_failure(
-                s, tc, attrs, raw_args, "unknown_tool", f"不存在名为 {name} 的工具"
-            )
+            message = f"不存在名为 {name} 的工具"
+            details = None
+            if (
+                s.settings.tool_calling
+                and "read_skill" in s.settings.enabled_tools
+                and self.registry.get("read_skill") is not None
+                and any(skill.name == name for skill in self._available_skills(s))
+            ):
+                message += (
+                    "。这个名字对应一份可用技能。请先调用 read_skill 读取说明，再继续原任务。"
+                )
+                details = {"suggested_call": {"name": "read_skill", "arguments": {"name": name}}}
+            await self._tool_failure(s, tc, attrs, raw_args, "unknown_tool", message, details)
             return
 
         try:
@@ -556,10 +611,14 @@ class AgentRunner:
                 confirmation if confirmation and confirmation.tool_call_id == call_id else None
             )
             if matched is None:
-                await self._request_confirmation(
-                    s, tc, args.model_dump(), decision.reason, attrs, decision.action_class
-                )
-                return _PAUSE
+                raise _Paused({
+                    "run_id": str(s.run.id),
+                    "tool_call_id": call_id,
+                    "tool_name": name,
+                    "arguments": args.model_dump(),
+                    "reason": decision.reason,
+                    "action": decision.action_class,
+                }, attrs)
             await self._resolve_confirmation(s, call_id, matched.approved, matched.choice)
             if not matched.approved:
                 await self._append_tool_result(
@@ -604,11 +663,14 @@ class AgentRunner:
         async def indexed(index, item):
             return index, await invoke(item)
 
+        s.cancellation.check()
         tasks = [asyncio.create_task(indexed(index, item)) for index, item in enumerate(ready)]
         outcomes = [None] * len(ready)
         try:
-            for done in asyncio.as_completed(tasks):
-                index, (status, payload) = await done
+            completed = asyncio.as_completed(tasks)
+            for _ in tasks:
+                with s.cancellation.interruptible():
+                    index, (status, payload) = await next(completed)
                 outcomes[index] = (status, payload)
                 await s.recorder.end(
                     steps[index], "ok" if status == "ok" else (
@@ -663,28 +725,6 @@ class AgentRunner:
         await self._append_tool_result(s, tc, payload)
         s.consecutive_failures += 1
 
-    async def _request_confirmation(
-        self,
-        s: _RunState,
-        tc: dict[str, str],
-        args: dict[str, Any],
-        reason: str,
-        attrs: dict[str, Any],
-        action_class: str = "",
-    ) -> None:
-        payload = {
-            "run_id": str(s.run.id),
-            "tool_call_id": tc["id"],
-            "tool_name": tc["name"],
-            "arguments": args,
-            "reason": reason,
-            "action": action_class,
-        }
-        step = await s.recorder.start(
-            "guardrail", "confirmation_required", input=payload, attributes=attrs, status="pending"
-        )
-        await s.emit("confirmation.required", {**payload, "step_id": str(step.id)})
-
     async def _remember_grant(self, s: _RunState, action_class: str) -> None:
         chat = await s.db.get(ChatSession, s.run.session_id)
         if chat is None:
@@ -721,6 +761,12 @@ class AgentRunner:
 
     async def _close_open_step(self, s: _RunState, status: str, error: str) -> None:
         steps = list(s.recorder.open_steps.values())
+        # 恢复审批的第一步也可能被取消；上一段落库的卡片不在当前记录器中。
+        pending = await s.db.scalars(
+            select(Step).where(Step.run_id == s.run.id, Step.status == "pending")
+        )
+        for card in pending:
+            await s.recorder.end(card, "cancelled", error=error)
         for step in steps:
             await s.recorder.end(step, status, error=error)
         if any(step.type == "llm_call" for step in steps) and (

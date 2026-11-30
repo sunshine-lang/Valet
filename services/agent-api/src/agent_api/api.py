@@ -36,7 +36,7 @@ from agent_api.llm.providers import (
 )
 from agent_api.models import AgentConfig, ChatSession, Message, Run, ScheduledTask, Step, utcnow
 from agent_api.schedules import EFFORTS, REPEATS, apply_schedule, serialize_task
-from agent_api.skills import builtin_names, find_in_catalog, load_catalog
+from agent_api.skills import builtin_names, find_in_catalog, load_catalog, resolve_catalog
 from agent_api.skills.importer import SkillImportError, import_skill_zip
 from agent_api.tools import ToolRegistry
 from agent_api.tracing import serialize_run, serialize_step
@@ -269,7 +269,7 @@ def _selected_skills(request: Request, names: list[str], installed: set[str]) ->
         skill = find_in_catalog(builtin, user, name)
         if skill is None:
             raise HTTPException(422, f"没有名为 {name} 的技能")
-        if skill.source == "market" and name not in installed:
+        if not skill.is_available(installed):
             raise HTTPException(422, f"技能 {name} 还没有安装")
         chosen.append(name)
     return chosen
@@ -325,7 +325,7 @@ async def import_skill(body: ImportSkillRequest, request: Request, db: DbSession
 @router.get("/skills/{name}")
 async def get_skill(name: str, request: Request, db: DbSession) -> dict[str, Any]:
     skills = _catalog(request)
-    skill = next((item for item in skills if item.name == name), None)
+    skill = resolve_catalog(skills).get(name)
     if skill is None:
         raise HTTPException(404, "技能不存在")
     installed = set(await _installed_names(db, [item.name for item in skills]))
@@ -576,13 +576,13 @@ async def update_agent_config(
         row = AgentConfig(id=1, data={})
         db.add(row)
     data = body.model_dump()
-    if row.data and row.data.get("file_tools_seeded"):
-        data["file_tools_seeded"] = True
-    if row.data and row.data.get("read_skill_seeded"):
-        data["read_skill_seeded"] = True
-    if row.data and row.data.get("create_skill_seeded"):
-        data["create_skill_seeded"] = True
-    data["harness_tools_seeded"] = True
+    # PUT 保存的是当前版本的完整工具列表，空列表也代表用户的选择。
+    data.update(
+        file_tools_seeded=True,
+        read_skill_seeded=True,
+        create_skill_seeded=True,
+        harness_tools_seeded=True,
+    )
     if isinstance((row.data or {}).get("installed_skills"), list):
         data["installed_skills"] = row.data["installed_skills"]
     row.data = data

@@ -12,7 +12,7 @@ from agent_api.tools.base import Tool, ToolContext, ToolError
 class ReadSkill(Tool):
     name = "read_skill"
     description = (
-        "读取一个已安装技能的说明全文。系统提示里只有技能名字和何时使用。"
+        "读取一个已安装技能的说明全文。未点选时，系统提示只列技能名字和使用时机。"
         "确认与当前任务相关后再调用，然后按说明做。"
     )
     probes = "技能"
@@ -26,7 +26,7 @@ class ReadSkill(Tool):
         skill = find_in_catalog(ctx.skills_dir, ctx.user_skills_dir, args.name)
         if skill is None:
             raise ToolError(f"没有名为 {args.name} 的技能")
-        if ctx.installed_skills is not None and args.name not in ctx.installed_skills:
+        if not skill.is_available(ctx.installed_skills):
             raise ToolError(f"技能 {args.name} 还没有安装")
         return {"name": skill.name, "title": skill.title, "instructions": skill.body}
 

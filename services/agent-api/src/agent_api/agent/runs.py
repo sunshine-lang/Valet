@@ -7,7 +7,7 @@ from typing import Any, Literal
 from sqlalchemy import func, select, update
 
 from agent_api.agent.context import serialize_message
-from agent_api.agent.loop import AgentRunner, Confirmation, SteeringInbox
+from agent_api.agent.loop import AgentRunner, Confirmation, RunCancellation, SteeringInbox
 from agent_api.agent.settings import AgentSettings, default_system_prompt
 from agent_api.config import Settings, get_settings
 from agent_api.db import Database
@@ -73,6 +73,7 @@ class _LiveRun:
         self.session_id = session_id
         self.stream = stream
         self.inbox = inbox
+        self.cancellation = RunCancellation()
 
 
 class RunManager:
@@ -196,43 +197,52 @@ class RunManager:
     async def confirm(
         self, run_id: uuid.UUID, tool_call_id: str, choice: Literal["once", "session", "reject"]
     ) -> EventStream:
-        async with self.db.sessionmaker() as s:
-            run = await s.get(Run, run_id)
-            if run is None:
-                raise RunNotFound("运行不存在")
-            if run.status != "awaiting_confirmation":
-                raise RunConflict(f"运行当前状态为 {run.status}，无法确认")
-            run.status = "running"
-            run.stop_reason = None
-            await s.commit()
+        async with self._lock:
+            async with self.db.sessionmaker() as s:
+                run = await s.get(Run, run_id)
+                if run is None:
+                    raise RunNotFound("运行不存在")
+                if run.status != "awaiting_confirmation":
+                    raise RunConflict(f"运行当前状态为 {run.status}，无法确认")
+                pending = await s.scalar(
+                    select(Step).where(
+                        Step.run_id == run_id, Step.name == "confirmation_required",
+                        Step.status == "pending",
+                    ).order_by(Step.seq.desc()).limit(1)
+                )
+                if pending is None or pending.input.get("tool_call_id") != tool_call_id:
+                    raise RunConflict("确认卡片已经失效，请刷新后查看当前待确认的操作")
+                # 上一段运行可能刚发布了卡片、还没关闭事件流。
+                previous = self._tasks.get(run_id)
+                if previous is not None:
+                    await previous
+                run.status = "running"
+                run.stop_reason = None
+                await s.commit()
 
-        stream = EventStream()
-        await stream.emit("run.resumed", {"run": serialize_run(run)})
-        self._spawn(
-            run_id,
-            run.session_id,
-            stream,
-            Confirmation(tool_call_id=tool_call_id, choice=choice),
-        )
-        return stream
+            stream = EventStream()
+            await stream.emit("run.resumed", {"run": serialize_run(run)})
+            self._spawn(
+                run_id, run.session_id, stream,
+                Confirmation(tool_call_id=tool_call_id, choice=choice),
+            )
+            return stream
 
     def cancel(self, run_id: uuid.UUID) -> bool:
-        task = self._tasks.get(run_id)
-        if task is None or task.done():
-            return False
-        task.cancel()
-        return True
+        live = self._live.get(run_id)
+        return live.cancellation.request() if live is not None else False
 
     async def shutdown(self) -> None:
-        for task in self._tasks.values():
-            task.cancel()
+        for live in self._live.values():
+            live.cancellation.request()
         await asyncio.gather(*self._tasks.values(), return_exceptions=True)
 
     async def stop_session(self, session_id: uuid.UUID) -> None:
-        tasks = [self._tasks[run_id] for run_id, live in self._live.items()
-                 if live.session_id == session_id and run_id in self._tasks]
-        for task in tasks:
-            task.cancel()
+        tasks = []
+        for run_id, live in self._live.items():
+            if live.session_id == session_id:
+                live.cancellation.request()
+                tasks.append(self._tasks[run_id])
         await asyncio.gather(*tasks, return_exceptions=True)
         await self.runner.processes.stop_session(session_id)
 
@@ -244,11 +254,14 @@ class RunManager:
         confirmation: Confirmation | None,
     ) -> None:
         inbox = SteeringInbox()
-        self._live[run_id] = _LiveRun(session_id, stream, inbox)
+        live = _LiveRun(session_id, stream, inbox)
+        self._live[run_id] = live
 
         async def _run() -> None:
             try:
-                await self.runner.execute(run_id, stream.emit, confirmation, inbox)
+                await self.runner.execute(
+                    run_id, stream.emit, confirmation, inbox, live.cancellation
+                )
             finally:
                 self._tasks.pop(run_id, None)
                 self._live.pop(run_id, None)
@@ -322,30 +335,17 @@ async def relax_legacy_run_timeout(db: Database) -> None:
 
 async def enable_file_tools_once(db: Database) -> None:
     """已有配置里补上文件工具，只补一次，之后用户关掉会保留。"""
-    async with db.sessionmaker() as s:
-        row = await s.get(AgentConfig, 1)
-        if row is None or (row.data or {}).get("file_tools_seeded"):
-            return
-        data = dict(row.data or {})
-        if "enabled_tools" in data:
-            tools = list(data["enabled_tools"])
-            for name in FILE_TOOL_NAMES:
-                if name not in tools:
-                    tools.append(name)
-            data["enabled_tools"] = tools
-        data["file_tools_seeded"] = True
-        row.data = data
-        await s.commit()
+    await _seed_pre_harness_tools(db, FILE_TOOL_NAMES, "file_tools_seeded")
 
 
 async def enable_read_skill_once(db: Database) -> None:
     """已有配置里补上 read_skill，只补一次，之后用户关掉会保留。"""
-    await _enable_tool_once(db, "read_skill", "read_skill_seeded")
+    await _seed_pre_harness_tools(db, ("read_skill",), "read_skill_seeded")
 
 
 async def enable_create_skill_once(db: Database) -> None:
     """已有配置里补上 create_skill，只补一次，之后用户关掉会保留。"""
-    await _enable_tool_once(db, "create_skill", "create_skill_seeded")
+    await _seed_pre_harness_tools(db, ("create_skill",), "create_skill_seeded")
 
 
 async def enable_harness_tools_once(db: Database) -> None:
@@ -364,14 +364,19 @@ async def enable_harness_tools_once(db: Database) -> None:
         await session.commit()
 
 
-async def _enable_tool_once(db: Database, tool_name: str, flag: str) -> None:
+async def _seed_pre_harness_tools(db: Database, names: tuple[str, ...], flag: str) -> None:
     async with db.sessionmaker() as s:
         row = await s.get(AgentConfig, 1)
         if row is None or (row.data or {}).get(flag):
             return
         data = dict(row.data or {})
-        if "enabled_tools" in data and tool_name not in data["enabled_tools"]:
-            data["enabled_tools"] = [*data["enabled_tools"], tool_name]
+        # 早期 harness 版本首次保存时只写了最新标记，列表已经包含用户的取舍。
+        if "enabled_tools" in data and not data.get("harness_tools_seeded"):
+            enabled = list(data["enabled_tools"])
+            for name in names:
+                if name not in enabled:
+                    enabled.append(name)
+            data["enabled_tools"] = enabled
         data[flag] = True
         row.data = data
         await s.commit()

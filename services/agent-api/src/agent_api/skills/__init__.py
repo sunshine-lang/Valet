@@ -5,6 +5,7 @@ from agent_api.skills.catalog import (
     find_skill,
     load_catalog,
     load_skills,
+    resolve_catalog,
     resolve_skills_dir,
     resolve_user_skills_dir,
 )
@@ -16,6 +17,7 @@ __all__ = [
     "find_skill",
     "load_catalog",
     "load_skills",
+    "resolve_catalog",
     "resolve_skills_dir",
     "resolve_user_skills_dir",
 ]

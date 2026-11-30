@@ -1,4 +1,5 @@
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -10,13 +11,9 @@ INTERRUPTED_RESULT = json.dumps(
     {"error": "interrupted", "message": "该工具调用未执行完成（运行被取消或中断）"},
     ensure_ascii=False,
 )
-SKIPPED_RESULT = json.dumps(
-    {"error": "skipped", "message": "用户插话，这个工具还没执行"},
-    ensure_ascii=False,
-)
 # 粗略按字符预算保留最近的对话。中文大约 1 到 2 字一个 token。
 CONTEXT_CHAR_BUDGET = 24_000
-PRUNE_NOTE = "更早的对话已省略，下面只保留最近的内容。"
+PRUNE_NOTE = "部分对话历史已省略。请根据保留的消息继续处理当前任务。"
 
 
 def serialize_message(m: Message) -> dict[str, Any]:
@@ -49,6 +46,10 @@ def _message_size(message: Message) -> int:
     return size
 
 
+def _block_size(block: list[Message]) -> int:
+    return sum(_message_size(message) for message in block)
+
+
 def _blocks(history: list[Message]) -> list[list[Message]]:
     """带工具调用的助手消息和紧跟的工具结果算一块，避免裁掉一半。"""
     blocks: list[list[Message]] = []
@@ -73,24 +74,61 @@ def _blocks(history: list[Message]) -> list[list[Message]]:
     return blocks
 
 
+@dataclass
+class HistorySelection:
+    messages: list[Message]
+    omitted_seq_ranges: list[list[int]]
+    over_budget_chars: int
+
+
+def select_history(
+    history: list[Message], budget_chars: int = CONTEXT_CHAR_BUDGET
+) -> HistorySelection:
+    """先留本轮任务、最近的工具组和末块，再按剩余的历史字符预算取最近的连续块。"""
+    blocks = _blocks(history)
+    if not blocks:
+        return HistorySelection([], [], 0)
+
+    last = len(blocks) - 1
+    keep = {last}
+    current_user = next((i for i in range(last, -1, -1) if blocks[i][0].role == "user"), None)
+    if current_user is not None:
+        keep.add(current_user)
+        for i in range(last, current_user, -1):
+            block = blocks[i]
+            calls = block[0].tool_calls
+            if calls and {tc["id"] for tc in calls} == {m.tool_call_id for m in block[1:]}:
+                keep.add(i)
+                break
+    used = sum(_block_size(blocks[i]) for i in keep)
+    for i in reversed(range(len(blocks))):
+        if i in keep:
+            continue
+        size = _block_size(blocks[i])
+        if used + size > budget_chars:
+            break
+        keep.add(i)
+        used += size
+
+    messages = []
+    omitted: list[list[int]] = []
+    for i, block in enumerate(blocks):
+        if i in keep:
+            messages.extend(block)
+            continue
+        for message in block:
+            if omitted and omitted[-1][1] + 1 == message.seq:
+                omitted[-1][1] = message.seq
+            else:
+                omitted.append([message.seq, message.seq])
+    return HistorySelection(messages, omitted, max(0, used - budget_chars))
+
+
 def prune_history(
     history: list[Message], budget_chars: int = CONTEXT_CHAR_BUDGET
 ) -> tuple[list[Message], bool]:
-    """从最近的消息往回保留，超出预算就丢掉更早的块。至少保留最后一块。"""
-    blocks = _blocks(history)
-    if not blocks:
-        return [], False
-    kept: list[list[Message]] = []
-    used = 0
-    for block in reversed(blocks):
-        size = sum(_message_size(message) for message in block)
-        if kept and used + size > budget_chars:
-            break
-        kept.append(block)
-        used += size
-    kept.reverse()
-    omitted = len(kept) < len(blocks)
-    return [message for block in kept for message in block], omitted
+    selection = select_history(history, budget_chars)
+    return selection.messages, bool(selection.omitted_seq_ranges)
 
 
 def to_llm_messages(

@@ -11,6 +11,7 @@ export const router = createRouter({
     { path: '/agent', redirect: '/settings/model' },
     { path: '/tools', redirect: '/settings/tools' },
     { path: '/settings', redirect: '/settings/model' },
+    { path: '/settings/runs/compare/:first/:second', name: 'run-compare', component: () => import('@/views/RunCompareView.vue'), props: true, meta: { title: '运行对照' } },
     { path: '/settings/runs/:id', name: 'settings-run', component: () => import('@/views/SettingsView.vue'), meta: { title: '运行详情' } },
     { path: '/settings/:section', name: 'settings', component: () => import('@/views/SettingsView.vue'), meta: { title: '设置' } },
     { path: '/runs', redirect: '/settings/runs' },

@@ -1,6 +1,7 @@
 """从仓库的 skills 目录读取 Agent Skills（SKILL.md）。"""
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,7 +16,10 @@ class Skill:
     title: str
     description: str
     body: str
-    source: str  # builtin | user
+    source: str  # builtin | market | user
+
+    def is_available(self, installed: Collection[str] | None) -> bool:
+        return self.source != "market" or self.name in (installed or ())
 
 
 def resolve_skills_dir(settings: Settings) -> Path:
@@ -61,12 +65,19 @@ def find_skill(root: Path | None, name: str) -> Skill | None:
     return None
 
 
+def resolve_catalog(skills: list[Skill]) -> dict[str, Skill]:
+    """市场条目与已提供的内置或用户技能同名时，所有运行入口都使用后者。"""
+    resolved: dict[str, Skill] = {}
+    for skill in skills:
+        if skill.source == "market":
+            resolved.setdefault(skill.name, skill)
+        else:
+            resolved[skill.name] = skill
+    return resolved
+
+
 def find_in_catalog(platform: Path | None, user: Path | None, name: str) -> Skill | None:
-    matches = [skill for skill in load_catalog(platform, user) if skill.name == name]
-    for skill in matches:
-        if skill.source == "user":
-            return skill
-    return matches[0] if matches else None
+    return resolve_catalog(load_catalog(platform, user)).get(name)
 
 
 def builtin_names(platform: Path | None) -> set[str]:

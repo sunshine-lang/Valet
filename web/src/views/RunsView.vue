@@ -15,6 +15,7 @@ const status = ref('all')
 const runs = ref<Run[]>([])
 const total = ref(0)
 const loading = ref(false)
+const selectedIds = ref<string[]>([])
 
 async function load(reset = true) {
   loading.value = true
@@ -39,9 +40,18 @@ watch(status, () => load())
   <div>
     <div class="mb-4 flex items-center justify-between gap-3">
       <span class="text-sm text-muted-foreground">共 {{ total }} 次</span>
-      <Button variant="outline" size="icon-sm" class="rounded-lg" title="刷新" @click="load()">
-        <RefreshCwIcon :class="loading && 'animate-spin'" />
-      </Button>
+      <div class="flex items-center gap-2">
+        <Button v-if="selectedIds.length" variant="ghost" size="sm" @click="selectedIds = []">清除选择</Button>
+        <Button
+          variant="outline" size="sm" :disabled="selectedIds.length !== 2"
+          @click="router.push({ name: 'run-compare', params: { first: selectedIds[0], second: selectedIds[1] } })"
+        >
+          对照运行（{{ selectedIds.length }}/2）
+        </Button>
+        <Button variant="outline" size="icon-sm" class="rounded-lg" title="刷新" @click="load()">
+          <RefreshCwIcon :class="loading && 'animate-spin'" />
+        </Button>
+      </div>
     </div>
       <Tabs v-model="status">
         <TabsList>
@@ -57,6 +67,7 @@ watch(status, () => load())
         <table class="w-full min-w-[880px] text-left text-[13px]">
           <thead class="bg-muted/40 text-[11px] whitespace-nowrap text-muted-foreground">
             <tr>
+              <th scope="col" class="w-12 px-3 py-2.5 text-center font-medium">选择</th>
               <th class="px-4 py-2.5 font-medium">时间</th>
               <th class="px-4 py-2.5 font-medium">输入</th>
               <th class="px-4 py-2.5 font-medium">状态</th>
@@ -74,6 +85,13 @@ watch(status, () => load())
               class="cursor-pointer transition-colors hover:bg-muted/40"
               @click="router.push(`/settings/runs/${r.id}`)"
             >
+              <td class="px-3 py-2.5 text-center" @click.stop>
+                <input
+                  v-model="selectedIds" type="checkbox" :value="r.id"
+                  :disabled="selectedIds.length >= 2 && !selectedIds.includes(r.id)"
+                  :aria-label="`选择运行 ${r.id} 进行对照`" class="size-4 align-middle accent-primary"
+                />
+              </td>
               <td class="px-4 py-2.5 whitespace-nowrap tabular-nums text-muted-foreground">{{ formatTime(r.started_at) }}</td>
               <td class="max-w-[320px] px-4 py-2.5">
                 <div class="truncate">{{ r.input_text }}</div>
@@ -94,7 +112,7 @@ watch(status, () => load())
               <td class="px-4 py-2.5 text-right tabular-nums">{{ formatDuration(r.duration_ms) }}</td>
             </tr>
             <tr v-if="!runs.length && !loading">
-              <td colspan="8" class="px-4 py-12 text-center text-sm text-muted-foreground">还没有运行记录</td>
+              <td colspan="9" class="px-4 py-12 text-center text-sm text-muted-foreground">还没有运行记录</td>
             </tr>
           </tbody>
         </table>
