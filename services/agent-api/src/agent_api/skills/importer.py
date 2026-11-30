@@ -5,11 +5,12 @@ import stat
 import zipfile
 from pathlib import Path
 
-from agent_api.skills.catalog import Skill, _load_one, _split_frontmatter
+from agent_api.skills.catalog import _NAME, Skill, _load_one, _split_frontmatter
 
 MAX_ZIP_BYTES = 8 * 1024 * 1024
 MAX_FILES = 80
 MAX_UNCOMPRESSED = 20 * 1024 * 1024
+SKILL_NAME_MAX = 64
 
 
 class SkillImportError(Exception):
@@ -58,6 +59,10 @@ def import_skill_zip(data: bytes, dest_root: Path) -> Skill:
         skill_name = (meta or {}).get("name", "")
         if not skill_name:
             raise SkillImportError("SKILL.md 需要包含 YAML 格式的技能名称和描述")
+        # 技能名直接拼进目标路径，并且会先删掉同名旧目录。必须在拼接之前校验，
+        # 否则 name: ../../x 或 name: 会删掉用户技能目录之外的任意目录。
+        if not _NAME.fullmatch(skill_name) or len(skill_name) > SKILL_NAME_MAX:
+            raise SkillImportError("技能名只能使用小写字母、数字和连字符，且不能以连字符开头或结尾")
         if name_hint and name_hint != skill_name and prefix:
             raise SkillImportError(f"目录名 {name_hint} 和技能名 {skill_name} 不一致")
         final = dest_root / skill_name
