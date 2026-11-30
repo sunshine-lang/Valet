@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import timedelta
 
 import httpx
@@ -15,16 +16,21 @@ from agent_api.schedules import fire_due
 
 
 @pytest.fixture
-async def first_start(tmp_path):
+def first_start_settings(tmp_path):
     credentials = {name: "" for name in Settings.model_fields if name.endswith("_api_key")}
-    env = Settings(
+    return Settings(
         _env_file=None,
+        mcp_stdio_server=None,
         **credentials,
         dashscope_model="qwen3.8-flash",
         database_url=f"sqlite+aiosqlite:///{tmp_path / 'new-install' / 'valet.db'}",
         workspace_root=str(tmp_path / "workspace"),
         user_skills_dir=str(tmp_path / "skills"),
     )
+
+
+@asynccontextmanager
+async def _start(env):
     llm = FakeLLM()
     app = create_app(settings=env, llm=llm)
     async with app.router.lifespan_context(app):
@@ -32,6 +38,67 @@ async def first_start(tmp_path):
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
             yield client, app, llm, env
+
+
+@pytest.fixture
+async def first_start(first_start_settings):
+    async with _start(first_start_settings) as started:
+        yield started
+
+
+@pytest.mark.parametrize("chosen", [[], ["read_skill", "calculator"]], ids=["all-off", "selected"])
+async def test_first_save_preserves_tool_choices_across_restarts(first_start_settings, chosen):
+    async with _start(first_start_settings) as (client, app, _, _):
+        config = (await client.get("/api/agent-config")).json()["config"]
+        saved = await client.put("/api/agent-config", json={**config, "enabled_tools": chosen})
+        assert saved.status_code == 200
+        print("保存响应", saved.json()["config"]["enabled_tools"])
+        assert saved.json()["config"]["enabled_tools"] == chosen
+        async with app.state.db.sessionmaker() as session:
+            stored = (await session.get(AgentConfig, 1)).data
+            print("首次落盘的升级标记", [key for key in stored if key.endswith("_seeded")])
+
+    for restart in (1, 2):
+        async with _start(first_start_settings) as (client, _, _, _):
+            config = (await client.get("/api/agent-config")).json()["config"]
+            print(f"重启 {restart} 后读回", config["enabled_tools"])
+            assert config["enabled_tools"] == chosen
+
+    for flag in (
+        "file_tools_seeded", "read_skill_seeded", "create_skill_seeded", "harness_tools_seeded",
+    ):
+        assert stored[flag] is True
+
+
+@pytest.mark.parametrize(
+    ("old_flags", "added"),
+    [
+        (
+            {},
+            [
+                "ls", "read_file", "write_file", "str_replace", "glob", "grep",
+                "read_skill", "create_skill", "web_fetch", "exec_command", "process",
+            ],
+        ),
+        (
+            {"file_tools_seeded": True, "read_skill_seeded": True},
+            ["create_skill", "glob", "grep", "web_fetch", "exec_command", "process"],
+        ),
+        ({"harness_tools_seeded": True}, []),
+    ],
+    ids=["before-file-tools", "partly-upgraded", "saved-by-harness-release"],
+)
+async def test_existing_tool_choices_upgrade_once(first_start_settings, old_flags, added):
+    async with _start(first_start_settings) as (_, app, _, _):
+        async with app.state.db.sessionmaker() as session:
+            session.add(AgentConfig(id=1, data={"enabled_tools": ["calculator"], **old_flags}))
+            await session.commit()
+
+    for restart in (1, 2):
+        async with _start(first_start_settings) as (client, _, _, _):
+            config = (await client.get("/api/agent-config")).json()["config"]
+            print(f"重启 {restart} 后读回", config["enabled_tools"])
+            assert config["enabled_tools"] == ["calculator", *added]
 
 
 async def test_missing_configuration_starts_and_explains_setup(first_start):

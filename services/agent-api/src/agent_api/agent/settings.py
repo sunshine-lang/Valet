@@ -128,5 +128,5 @@ class AgentSettings(BaseModel):
     )
     max_consecutive_failures: int = Field(3, ge=1, le=10, description="工具连续失败几次后停止")
     enabled_tools: list[str] = Field(default_factory=lambda: default_registry().names())
-    # None 表示当前目录里的技能全部可用。设成列表后，只把列出的技能交给模型。
+    # 仅记录已安装的市场技能名。内置和用户目录里的技能始终可用。
     installed_skills: list[str] | None = None

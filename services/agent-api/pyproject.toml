@@ -5,12 +5,16 @@ description = "小e 智能体调试台后端：智能体主循环、工具、护
 requires-python = ">=3.12"
 dependencies = [
     "aiosqlite>=0.22.1",
+    "anyio>=4,<5",
     "asyncpg>=0.32.0",
     "fastapi>=0.143.0",
     "httpx[socks]>=0.28.1",
+    "jsonschema>=4.23,<5",
+    "mcp>=1.30,<2",
     "openai>=3.26.1",
     "pydantic-settings>=2.15.0",
     "pypdf>=6.20.0",
+    "referencing>=0.36,<1",
     "sqlalchemy[asyncio]>=2.1.4",
     "uvicorn[standard]>=0.54.0",
 ]

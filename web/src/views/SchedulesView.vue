@@ -63,7 +63,6 @@ interface Draft {
   onceOn: string
   validFrom: string | null
   validUntil: string | null
-  notifyWechat: boolean
   enabled: boolean
 }
 
@@ -158,7 +157,6 @@ function blankDraft(): Draft {
     onceOn: isoDate(now),
     validFrom: null,
     validUntil: null,
-    notifyWechat: false,
     enabled: true,
   }
 }
@@ -294,7 +292,6 @@ function openTask(task: ScheduledTask) {
     onceOn: task.once_on || isoDate(new Date()),
     validFrom: task.valid_from,
     validUntil: task.valid_until,
-    notifyWechat: task.notify_wechat,
     enabled: task.enabled,
   }
   dialogOpen.value = true

@@ -1,9 +1,21 @@
+import sys
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+class MCPStdioServer(BaseModel):
+    """由本地配置选择受信任的服务和允许公开的只读工具。"""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(pattern=r"^[A-Za-z0-9_-]+$", max_length=48)
+    command: str = Field(default_factory=lambda: sys.executable, min_length=1)
+    args: list[str] = Field(default_factory=list)
+    tools: list[str] = Field(min_length=1)
 
 
 class Settings(BaseSettings):
@@ -45,6 +57,7 @@ class Settings(BaseSettings):
     # 空字符串表示用仓库下的 skills；用户自己安装的技能在 data/skills
     skills_dir: str = ""
     user_skills_dir: str = ""
+    mcp_stdio_server: MCPStdioServer | None = None
 
 
 @lru_cache

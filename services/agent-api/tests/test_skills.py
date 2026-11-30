@@ -2,20 +2,19 @@ import base64
 import io
 import uuid
 import zipfile
+from dataclasses import replace
 
 import pytest
 from conftest import finished_run, new_session, parse_sse, text
 
 from agent_api.config import get_settings
-from agent_api.skills import resolve_skills_dir
+from agent_api.skills import load_catalog, resolve_catalog, resolve_skills_dir
 from agent_api.skills.importer import SkillImportError, import_skill_zip
-from agent_api.tools.base import ToolContext
+from agent_api.tools.base import ToolContext, ToolError
 from agent_api.tools.skills import CreateSkill, ReadSkill
 
 
 def test_repo_splits_market_and_builtin_skills():
-    from agent_api.skills import load_catalog
-
     skills = {
         skill.name: skill
         for skill in load_catalog(resolve_skills_dir(get_settings()), None)
@@ -223,3 +222,37 @@ async def _send(client, sid: str, payload: dict):
     resp = await client.post(f"/api/sessions/{sid}/messages", json=payload)
     assert resp.status_code == 200, resp.text
     return parse_sse(resp.text)
+
+
+async def test_market_skill_requires_install_even_without_saved_config(tmp_path):
+    directory = tmp_path / "market" / "demo-skill"
+    directory.mkdir(parents=True)
+    (directory / "SKILL.md").write_text(_DEMO_SKILL)
+    ctx = ToolContext(session_id=uuid.uuid4(), run_id=uuid.uuid4(), skills_dir=tmp_path)
+    tool = ReadSkill()
+    args = tool.Args(name="demo-skill")
+    for original in (None, [], ["another-skill"]):
+        with pytest.raises(ToolError, match="还没有安装"):
+            await tool.run(args, replace(ctx, installed_skills=original))
+    installed = replace(ctx, installed_skills=["demo-skill"])
+    assert (await tool.run(args, installed))["instructions"] == "# 演示\n\n先做第一步。"
+
+
+async def test_catalog_and_reader_resolve_same_name(tmp_path):
+    platform = tmp_path / "platform"
+    user = tmp_path / "user"
+    roots = [("market", platform / "market"), ("user", user), ("builtin", platform / "builtin")]
+    for source, root in roots:
+        directory = root / "demo-skill"
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(_DEMO_SKILL.replace("先做第一步。", source))
+        if source == "market":
+            continue
+        chosen = resolve_catalog(load_catalog(platform, user))["demo-skill"]
+        ctx = ToolContext(
+            uuid.uuid4(), uuid.uuid4(), skills_dir=platform, user_skills_dir=user,
+            installed_skills=[],
+        )
+        payload = await ReadSkill().run(ReadSkill.Args(name="demo-skill"), ctx)
+        assert chosen.source == source and chosen.is_available([])
+        assert chosen.body == payload["instructions"] == f"# 演示\n\n{source}"

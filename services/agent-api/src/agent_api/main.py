@@ -23,6 +23,7 @@ from agent_api.llm.providers import ModelConfigurationError
 from agent_api.schedules import ScheduleClock
 from agent_api.skills import resolve_skills_dir, resolve_user_skills_dir
 from agent_api.tools import ToolRegistry, default_registry
+from agent_api.tools.mcp_stdio import connected_registry
 from agent_api.tools.processes import ProcessManager
 from agent_api.tracing import NoopExporter, TraceExporter
 from agent_api.uploads import resolve_upload_dir
@@ -46,7 +47,7 @@ def create_app(
     settings = settings or get_settings()
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
+    async def runtime(app: FastAPI, tools: ToolRegistry):
         db = Database(settings.database_url)
         await db.create_all()
         await recover_interrupted_runs(db)
@@ -55,7 +56,6 @@ def create_app(
         await enable_create_skill_once(db)
         await enable_harness_tools_once(db)
         await relax_legacy_run_timeout(db)
-        tools = registry or default_registry()
         workspace_root = resolve_upload_dir(settings)
         skills_dir = resolve_skills_dir(settings)
         user_skills_dir = resolve_user_skills_dir(settings)
@@ -88,6 +88,13 @@ def create_app(
             await app.state.runs.shutdown()
             await processes.close()
             await db.dispose()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        native = registry or default_registry()
+        async with connected_registry(native, settings.mcp_stdio_server) as tools:
+            async with runtime(app, tools):
+                yield
 
     app = FastAPI(title=settings.agent_name, version="0.1.0", lifespan=lifespan)
 

@@ -86,6 +86,7 @@ def fake_llm() -> FakeLLM:
 @pytest.fixture
 async def client(tmp_path, fake_llm) -> AsyncIterator[httpx.AsyncClient]:
     settings = Settings(
+        mcp_stdio_server=None,
         database_url=f"sqlite+aiosqlite:///{tmp_path / 'test.db'}",
         dashscope_api_key="test",
         upload_dir=str(tmp_path / "workspaces"),
