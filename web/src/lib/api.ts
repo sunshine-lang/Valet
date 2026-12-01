@@ -2,7 +2,6 @@ import { directMode, directThread, directRun, loadTrace, agentRequest, row, save
 import type {
   AgentConfig,
   ChatSession,
-  ModelInfo,
   MessageFeedback,
   ProviderInfo,
   Run,
@@ -141,10 +140,6 @@ export const api = {
     request<{ removed: string }>(`/api/skills/${encodeURIComponent(name)}/remove`, {
       method: 'POST',
     }),
-  uninstallSkill: (name: string) =>
-    request<{ installed: string[] }>(`/api/skills/${encodeURIComponent(name)}/uninstall`, {
-      method: 'POST',
-    }),
   listFiles: (sessionId: string) => directThread(sessionId) ? Promise.resolve({ files: [] as WorkspaceFile[] }) :
     request<{ files: WorkspaceFile[] }>(`/api/sessions/${sessionId}/files`),
   confirm: (
@@ -194,7 +189,6 @@ export const api = {
     }),
   listTools: () => request<ToolInfo[]>(directMode ? '/api/agent/tools' : '/api/tools'),
   listProviders: () => request<ProviderInfo[]>(directMode ? '/api/agent/providers' : '/api/providers'),
-  listModels: () => request<ModelInfo[]>('/api/models'),
   usageToday: () => request<Usage>('/api/usage/today'),
   listSchedules: () => request<ScheduledTask[]>('/api/schedules'),
   createSchedule: (body: Omit<ScheduledTask, 'id' | 'next_run_at' | 'last_run_at' | 'last_session_id' | 'created_at'>) =>
