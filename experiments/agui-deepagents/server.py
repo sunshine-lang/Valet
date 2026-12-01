@@ -27,7 +27,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import Field
 
 from network_tools import NETWORK_TOOLS
-from runtime_policy import CallEvidence, RuntimeSettings, TurnPolicy
+from runtime_policy import CallEvidence, RuntimeSettings, TurnDate, TurnPolicy
 
 load_dotenv()
 
@@ -150,13 +150,11 @@ def build_app(model, database=":memory:"):
                 app.state.settings, app.state.catalog = settings, catalog
                 app.state.graph, app.state.db = graph, db
 
-                def turn_bridge(cfg, skills, evidence):
+                def turn_bridge(cfg, skills, evidence, calendar):
                     selected_model = settings.make_model(cfg)
                     enabled = cfg.enabled_tools if cfg.tool_calling else []
-                    policy = TurnPolicy(enabled, skills)
-                    custom = [
-                        t for t in custom_tools if t.name in enabled
-                    ]
+                    policy = TurnPolicy(enabled, skills, calendar)
+                    custom = [t for t in custom_tools if t.name in enabled]
                     approval = (
                         {"save_note": {"allowed_decisions": ["approve", "reject"]}}
                         if "save_note" in enabled
@@ -268,7 +266,9 @@ def build_app(model, database=":memory:"):
                 "description": t.description,
                 "parameters": t.tool_call_schema.model_json_schema(),
                 "requires_confirmation": t.name == "save_note",
-                "timeout_s": (t.metadata or {}).get("timeout_s", app.state.settings.current().run_timeout_s),
+                "timeout_s": (t.metadata or {}).get(
+                    "timeout_s", app.state.settings.current().run_timeout_s
+                ),
                 "example": False,
                 "probes": "Deep Agents",
             }
@@ -506,29 +506,51 @@ def build_app(model, database=":memory:"):
             settings = app.state.settings
             cfg = settings.current()
             skills = []
+            stamp = now()
+            zone = (
+                request.headers.get("X-Valet-Time-Zone")
+                or settings.env.display_timezone
+            )
+            turn_stamp = stamp
             if body.resume:
+                turn_stamp = db.execute(
+                    "SELECT started_at FROM turns WHERE id=?", (turn,)
+                ).fetchone()[0]
+                zone = (
+                    settings.env.display_timezone
+                )  # Older checkpoints have no browser timezone.
                 saved = db.execute(
                     "SELECT config,skills FROM turn_policy WHERE turn=?", (turn,)
                 ).fetchone()
-                cfg = settings.defaults  # P0 checkpoints predate per-turn configuration.
+                cfg = (
+                    settings.defaults
+                )  # P0 checkpoints predate per-turn configuration.
                 if saved:
-                    cfg = AgentSettings.model_validate_json(saved["config"])
+                    stored_config = json.loads(saved["config"])
+                    zone = stored_config.get("time_zone", zone)
+                    cfg = AgentSettings.model_validate(stored_config)
                     skills = json.loads(saved["skills"])
             else:
                 props = body.forwarded_props or {}
                 if not isinstance(props, dict):
                     raise HTTPException(422, "本轮选项必须是对象")
                 skills = await settings.select_skills(props.get("skills", []))
-            evidence = CallEvidence(skills)
-            bridge = app.state.turn_bridge(cfg, skills, evidence)
-            stamp = now()
+            calendar = TurnDate.at(turn_stamp, zone)
+            evidence = CallEvidence(skills, calendar)
+            bridge = app.state.turn_bridge(cfg, skills, evidence, calendar)
             async with transaction(db):
                 if not body.resume:
                     db.execute(
                         "INSERT INTO turn_policy VALUES(?,?,?)",
                         (
                             turn,
-                            json.dumps(cfg.snapshot_dict()),
+                            json.dumps(
+                                {
+                                    **cfg.snapshot_dict(),
+                                    "time_zone": calendar.zone,
+                                    "local_date": calendar.date,
+                                }
+                            ),
                             json.dumps(skills, ensure_ascii=False),
                         ),
                     )

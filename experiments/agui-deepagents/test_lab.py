@@ -46,6 +46,39 @@ class LabTests(unittest.TestCase):
         self.assertEqual(events[-1]["type"], "RUN_FINISHED", events[-1])
         return events
 
+    def test_date_reaches_model_at_each_users_local_year_boundary(self):
+        model = ScriptedModel(responses=[AIMessage(content="ok")])
+        with (
+            TestClient(build_app(model)) as client,
+            patch("server.now", return_value="2026-01-01T00:30:00+00:00"),
+        ):
+            for index, (zone, day, skills) in enumerate(
+                [
+                    ("America/Los_Angeles", "2025-12-31", []),
+                    ("Asia/Shanghai", "2026-01-01", ["write-output"]),
+                ]
+            ):
+                client.headers["X-Valet-Time-Zone"] = zone
+                self.events(
+                    client,
+                    "date-test",
+                    [{"id": str(index), "role": "user", "content": "今年"}],
+                    forwardedProps={"skills": skills},
+                )
+                snapshot = client.get("/api/agent/threads/date-test").json()
+                self.assertTrue(
+                    all(
+                        m["content"] == "今年"
+                        for m in snapshot["messages"]
+                        if m["role"] == "user"
+                    )
+                )
+                turn = snapshot["turns"][-1]
+                self.assertTrue(turn["model_calls"])
+                self.assertEqual(turn["config_snapshot"]["local_date"], day)
+                for call in turn["model_calls"]:
+                    self.assertIn(f"{day}（{zone}）", call["user_date_context"])
+
     def test_approval(self):
         for decision in ("approve", "reject"):
             with (
@@ -69,6 +102,7 @@ class LabTests(unittest.TestCase):
                     ]
                 )
                 with TestClient(build_app(model, db)) as client:
+                    client.headers["X-Valet-Time-Zone"] = "Pacific/Honolulu"
                     paused = self.events(
                         client,
                         thread,
@@ -114,7 +148,15 @@ class LabTests(unittest.TestCase):
                             "payload": {"decisions": [{"type": decision}]},
                         }
                     ]
+                    client.headers["X-Valet-Time-Zone"] = "Europe/Paris"
                     self.events(client, thread, [], resume=resume)
+                    recovered = client.get("/api/agent/threads/" + thread).json()[
+                        "turns"
+                    ][0]
+                    dates = [c["user_date_context"] for c in recovered["model_calls"]]
+                    self.assertGreaterEqual(len(dates), 2)
+                    self.assertEqual(len(set(dates)), 1)
+                    self.assertIn("Pacific/Honolulu", dates[0])
                     duplicate = client.post(
                         "/api/agent",
                         json={

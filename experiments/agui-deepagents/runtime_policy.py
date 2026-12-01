@@ -4,6 +4,9 @@ import hashlib
 import json
 import os
 import re
+from dataclasses import dataclass
+from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from agent_api.agent.settings import AgentSettings, normalize_api_base
@@ -27,6 +30,46 @@ BASE_PROMPT = (
 )
 
 
+@dataclass(frozen=True)
+class TurnDate:
+    zone: str
+    date: str
+
+    @classmethod
+    def at(cls, stamp: str, zone: str):
+        try:
+            tz = ZoneInfo(zone)
+        except (ValueError, ZoneInfoNotFoundError) as exc:
+            raise HTTPException(
+                422, "无法识别用户时区，请使用 IANA 时区名称。"
+            ) from exc
+        return cls(
+            tz.key, datetime.fromisoformat(stamp).astimezone(tz).date().isoformat()
+        )
+
+    @property
+    def label(self):
+        return (
+            f"本轮用户当地日期：{self.date}（{self.zone}），今年是 {self.date[:4]} 年。"
+        )
+
+    def instructions(self, question: str):
+        general = self.label + (
+            "按此日期解释今天、今年、去年等相对时间，搜索时写入对应的具体日期或年份；用户明确指定的历史年份优先。"
+            "对有时间范围的推荐，逐项核对事件实际发生的时间和地区，给出具体日期与可核查的来源链接，优先原始来源。"
+        )
+        if not re.search(
+            r"电影|影片|\b(?:movies?|films?)\b", question, flags=re.IGNORECASE
+        ):
+            return general
+        return general + (
+            f"例如用户问今年的电影，按具体上映地区查原始数据，例如中国内地可查「猫眼专业版 {self.date[:4]}年电影票房排行榜 上映日期」，"
+            "如果用户没限定数量，核实两部就给出结果。选同时有上映年月日、实际票房或上映后记录的片子。每部写明：片名、具体公映日期、地区、理由、来源链接。避免未经核对的排名或主创信息。"
+            "上榜日和榜单统计周不能推断公映日；来源只支持年份时就只报告年份。不能把期待片单、重映和未来档期当成已上映新片。首轮只有预告时，立即换词查票房实绩、片方发行记录或按片名查询；"
+            "有搜索工具时自行完成核验，不要把查证留给用户。摘要不够时读取原文，查不到的影片或评分省略。"
+        )
+
+
 def tool_name(tool):
     if isinstance(tool, dict):
         return (tool.get("function") or tool).get("name")
@@ -34,29 +77,52 @@ def tool_name(tool):
 
 
 class TurnPolicy(AgentMiddleware):
-    def __init__(self, enabled, skills):
+    def __init__(self, enabled, skills, calendar):
+        self.calendar = calendar
         self.enabled = frozenset(enabled)
         self.skills = skills
 
     async def awrap_model_call(self, request, handler):
         tools = [t for t in request.tools if tool_name(t) in self.enabled]
-        if not self.skills:
-            return await handler(request.override(tools=tools))
-        names = "、".join(skill["name"] for skill in self.skills)
-        steps = "\n\n".join(f"### {s['name']}\n{s['body']}" for s in self.skills)
-        system = append_to_system_message(
-            request.system_message, "本轮用户指定的技能和执行步骤：\n" + steps
-        )
-        # The selection is user input alongside the typed text. Add it only to the
-        # outgoing request; graph checkpoints keep the original conversation.
         messages = list(request.messages)
-        for i in range(len(messages) - 1, -1, -1):
-            if isinstance(messages[i], HumanMessage):
-                notice = (
-                    f"\n\n[本轮界面选择] 我已选择技能 {names}。"
-                    "请实际执行该技能正文规定的步骤，再给我交付结果。"
-                    "需要调用工具时请使用本轮可用工具，等待执行回执。"
+        i = next(
+            (
+                i
+                for i in range(len(messages) - 1, -1, -1)
+                if isinstance(messages[i], HumanMessage)
+            ),
+            None,
+        )
+        question = messages[i].text if i is not None else ""
+        system = append_to_system_message(
+            request.system_message, self.calendar.instructions(question)
+        )
+        notice = ""
+        if self.skills:
+            names = "、".join(skill["name"] for skill in self.skills)
+            steps = "\n\n".join(f"### {s['name']}\n{s['body']}" for s in self.skills)
+            system = append_to_system_message(
+                system, "本轮用户指定的技能和执行步骤：\n" + steps
+            )
+            notice = (
+                f"\n\n[本轮界面选择] 我已选择技能 {names}。"
+                "请实际执行该技能正文规定的步骤，再给我交付结果。"
+                "需要调用工具时请使用本轮可用工具，等待执行回执。"
+            )
+        # Keep the stored user text intact. Anchor relative-time references right next
+        # to this turn's request, even when older tool receipts contain other years.
+        if i is not None:
+            if re.search(
+                r"今年|本年|今天|今日|昨天|昨日|去年|明年|上周|本周|本月|\b(?:today|yesterday|this year|last year)\b",
+                question,
+                flags=re.IGNORECASE,
+            ):
+                notice += (
+                    f"\n\n[应用时间上下文] {self.calendar.label}"
+                    "如果需要联网核对，请把相对时间换算为具体日期，并在最终回答中给每个推荐项列出已核实的日期、地区和来源 URL。"
+                    "若首批只有预测或定档，就查已发生的记录。少量项目已核实即可作答，优先给两项可靠结果，避免继续扩充清单或补查无关排名。"
                 )
+            if notice:
                 content = messages[i].content
                 content = (
                     content + notice
@@ -64,7 +130,6 @@ class TurnPolicy(AgentMiddleware):
                     else [*content, {"type": "text", "text": notice}]
                 )
                 messages[i] = messages[i].model_copy(update={"content": content})
-                break
         return await handler(
             request.override(tools=tools, system_message=system, messages=messages)
         )
@@ -86,7 +151,8 @@ class CallEvidence(AsyncCallbackHandler):
 
     run_inline = True
 
-    def __init__(self, skills):
+    def __init__(self, skills, calendar):
+        self.calendar = calendar
         self.skills = skills
         self.calls = {}
 
@@ -102,14 +168,17 @@ class CallEvidence(AsyncCallbackHandler):
     ):
         params = invocation_params or {}
 
-        def supplied(skill):
+        def supplied(text):
             for batch in messages:
                 for msg in batch:
-                    if msg.type == "system" and skill["body"] in msg.text:
+                    if msg.type == "system" and text in msg.text:
                         return True
             return False
 
         self.calls[str(run_id)] = {
+            "user_date_context": self.calendar.label
+            if supplied(self.calendar.label)
+            else None,
             "requested_model": params.get("model")
             or (metadata or {}).get("ls_model_name"),
             "response_model": None,
@@ -117,7 +186,7 @@ class CallEvidence(AsyncCallbackHandler):
             "loaded_skills": [
                 {"name": s["name"], "sha256": s["sha256"]}
                 for s in self.skills
-                if supplied(s)
+                if supplied(s["body"])
             ],
         }
 

@@ -108,3 +108,5 @@ sqlite3 .valet/agent.sqlite3 'select thread, call_id, text, invocations from not
 - `web_search` 使用 Tavily 搜索关键词，默认返回 5 条结果（可选 1–8 条），包含标题、来源链接和摘要。密钥只由后端读取。
 - `web_fetch` 读取公开静态网页正文，并沿用 Valet 已有的地址检查、重定向检查、大小限制和分页。网页不需要 Tavily 密钥。
 - 可以问「请搜索 Python PEP 20，打开官方页面，核对英文标题和作者，并附上来源链接」。运行时可展开搜索和读取卡片查看实际参数与结果。查找依赖搜索，已知网址可以直接读取。
+
+聊天浏览器通过 `X-Valet-Time-Zone` 发送 IANA 时区。服务端用收到本轮消息时的 UTC 时间计算当地日期，向本轮每次模型调用提供日期和年份。未发送时区的客户端沿用服务端的 `DISPLAY_TIMEZONE`。审批恢复以原请求的当地日期解释时间。线程详情的 `config_snapshot.local_date`、`config_snapshot.time_zone` 和 `model_calls[].user_date_context` 可用于核对。

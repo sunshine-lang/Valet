@@ -134,6 +134,7 @@ export async function execute(threadId: string, run: Run, input: Message | null,
   await saving
   const { HttpAgent } = await import('@ag-ui/client')
   const agent = new HttpAgent({ url: base, threadId,
+    headers: { 'X-Valet-Time-Zone': Intl.DateTimeFormat().resolvedOptions().timeZone },
     initialMessages: input ? [{ id: input.id, role: 'user', content: input.content }] : [] })
   const calls = new Map<string, Step>()
   const subscriber: AgentSubscriber = {
