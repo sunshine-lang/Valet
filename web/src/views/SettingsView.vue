@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import {
-  ActivityIcon,
   CpuIcon,
   PaletteIcon,
   SlidersHorizontalIcon,
@@ -21,11 +20,9 @@ import { useTheme } from '@/composables/useTheme'
 import { api, ApiError } from '@/lib/api'
 import type { AgentConfig } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import RunDetailView from '@/views/RunDetailView.vue'
-import RunsView from '@/views/RunsView.vue'
 import ToolsView from '@/views/ToolsView.vue'
 
-type SectionId = 'general' | 'appearance' | 'model' | 'tools' | 'runs'
+type SectionId = 'general' | 'appearance' | 'model' | 'tools'
 
 const groups: { label: string; items: { id: SectionId; label: string; icon: LucideIcon; hint: string }[] }[] = [
   {
@@ -42,10 +39,6 @@ const groups: { label: string; items: { id: SectionId; label: string; icon: Luci
       { id: 'tools', label: '工具', icon: WrenchIcon, hint: '工具开关、参数与超时' },
     ],
   },
-  {
-    label: '观测',
-    items: [{ id: 'runs', label: '运行记录', icon: ActivityIcon, hint: '每次对话的耗时、token 和费用' }],
-  },
 ]
 
 const route = useRoute()
@@ -54,13 +47,7 @@ const { isDark, toggle } = useTheme()
 
 const sections = groups.flatMap((group) => group.items)
 
-const runId = computed(() => {
-  const value = route.params.id
-  return Array.isArray(value) ? value[0] : value
-})
-
 const section = computed(() => {
-  if (runId.value || route.path.startsWith('/settings/runs')) return 'runs'
   const value = route.params.section
   const id = Array.isArray(value) ? value[0] : value
   return sections.some((item) => item.id === id) ? (id as SectionId) : 'general'
@@ -138,12 +125,9 @@ const itemClass = (active: boolean) =>
     </aside>
 
     <main class="flex min-w-0 flex-1 flex-col">
-      <PageHeader
-        :title="runId ? '运行详情' : current.label"
-        :subtitle="runId ? undefined : current.hint"
-      />
+      <PageHeader :title="current.label" :subtitle="current.hint" />
       <div class="min-h-0 flex-1 overflow-y-auto">
-        <div :class="cn('mx-auto px-6 py-8', section === 'runs' ? 'max-w-6xl' : 'max-w-3xl')">
+        <div class="mx-auto max-w-3xl px-6 py-8">
         <section v-if="section === 'general'" class="max-w-xl">
           <div v-if="general" class="divide-y rounded-2xl border px-5">
             <label class="flex items-center justify-between gap-6 py-4">
@@ -211,11 +195,6 @@ const itemClass = (active: boolean) =>
         <section v-else-if="section === 'tools'">
           <p class="mb-4 text-sm text-muted-foreground">按需启用工具。文件工具可访问项目目录，项目外访问由权限设置控制。</p>
           <ToolsView />
-        </section>
-
-        <section v-else>
-          <RunDetailView v-if="runId" />
-          <RunsView v-else />
         </section>
         </div>
       </div>

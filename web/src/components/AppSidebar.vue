@@ -206,9 +206,6 @@ const itemClass = (active: boolean) =>
             </span>
             <span>按 ¥{{ DAILY_BUDGET_CNY }} 计</span>
           </div>
-          <RouterLink to="/settings/runs" class="inline-block font-medium text-foreground hover:underline" @click="accountOpen = false">
-            查看运行记录
-          </RouterLink>
         </div>
         <div class="border-t">
           <button

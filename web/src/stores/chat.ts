@@ -3,14 +3,14 @@ import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { api, ApiError } from '@/lib/api'
 import * as direct from '@/lib/agui'
-import type { Message, MessageFeedback, PendingConfirmation, Run, StreamEvent } from '@/lib/types'
+import type { Message, MessageFeedback, PendingConfirmation, Run, Step, StreamEvent } from '@/lib/types'
 import { useSessionsStore } from './sessions'
-import { useTraceStore } from './traces'
 
 export const useChatStore = defineStore('chat', () => {
   const sessionId = ref<string | null>(null)
   const messages = ref<Message[]>([])
   const runs = ref<Run[]>([])
+  const toolStepsByRun = ref<Record<string, Step[]>>({})
   const pending = ref<PendingConfirmation | null>(null)
   const draft = ref<{ runId: string; text: string } | null>(null)
   const thinking = ref<{ runId: string; text: string } | null>(null)
@@ -18,7 +18,6 @@ export const useChatStore = defineStore('chat', () => {
   const loading = ref(false)
   const permissionMode = ref<'ask' | 'assist' | 'full'>('assist')
 
-  const traces = useTraceStore()
   const sessionsStore = useSessionsStore()
 
   const busy = computed(() => activeRunId.value !== null)
@@ -52,9 +51,12 @@ export const useChatStore = defineStore('chat', () => {
     clearTimeout(refreshTimer)
     messages.value = detail.messages
     runs.value = detail.runs
-    for (const run of runs.value) {
-      traces.traces[run.id] = { run, steps: detail.steps.filter(step => step.run_id === run.id) }
+    const byRun: Record<string, Step[]> = {}
+    for (const step of detail.steps) {
+      const steps = (byRun[step.run_id] ??= [])
+      steps.push(step)
     }
+    toolStepsByRun.value = byRun
     const latest = runs.value.at(-1)
     reviews = detail.reviews
     choices = []
@@ -76,9 +78,11 @@ export const useChatStore = defineStore('chat', () => {
     activeRunId.value = run.id
     pending.value = null
     try {
-      await direct.execute(id, run, input, resume, step => traces.upsertStep(step), text => {
-        if (sessionId.value === id) handle({ event: 'message.delta', data: { run_id: run.id, text } })
-      })
+      const receive = handlerFor(id)
+      await direct.execute(id, run, input, resume,
+        step => receive({ event: 'step.updated', data: step }),
+        text => receive({ event: 'message.delta', data: { run_id: run.id, text } }),
+      )
     } catch (error) {
       showError(error)
     } finally {
@@ -98,6 +102,7 @@ export const useChatStore = defineStore('chat', () => {
     sessionId.value = null
     messages.value = []
     runs.value = []
+    toolStepsByRun.value = {}
     pending.value = null
     draft.value = null
     thinking.value = null
@@ -121,7 +126,6 @@ export const useChatStore = defineStore('chat', () => {
       runs.value = detail.runs
       pending.value = detail.pending_confirmation
       permissionMode.value = detail.session.permission_mode || 'assist'
-      detail.runs.forEach((r) => traces.upsertRun(r))
     } finally {
       loading.value = false
     }
@@ -138,7 +142,17 @@ export const useChatStore = defineStore('chat', () => {
     const i = runs.value.findIndex((r) => r.id === run.id)
     if (i >= 0) runs.value[i] = { ...runs.value[i], ...run }
     else runs.value.push(run)
-    traces.upsertRun(run)
+  }
+
+  function upsertToolStep(step: Step) {
+    if (step.type !== 'tool_call' || !step.attributes.agui) return
+    const steps = (toolStepsByRun.value[step.run_id] ??= [])
+    const index = steps.findIndex(item => item.id === step.id)
+    if (index >= 0) steps[index] = step
+    else {
+      steps.push(step)
+      steps.sort((a, b) => a.seq - b.seq)
+    }
   }
 
   function handle(e: StreamEvent) {
@@ -174,7 +188,7 @@ export const useChatStore = defineStore('chat', () => {
       case 'step.updated':
       case 'step.started':
       case 'step.completed':
-        traces.upsertStep(e.data)
+        upsertToolStep(e.data)
         break
       case 'confirmation.required':
         pending.value = e.data
@@ -208,11 +222,8 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  /** 用户切到别的会话后，旧会话的流仍在继续：追踪照常记录，但不再写入当前对话。 */
   function handlerFor(sid: string) {
     return (e: StreamEvent) => {
-      if (e.event === 'step.started' || e.event === 'step.updated' || e.event === 'step.completed') traces.upsertStep(e.data)
-      else if (e.event === 'run.finished') traces.upsertRun(e.data)
       if (sessionId.value === sid) handle(e)
     }
   }
@@ -296,6 +307,7 @@ export const useChatStore = defineStore('chat', () => {
     messages,
     runs,
     runsById,
+    toolStepsByRun,
     pending,
     draft,
     thinking,

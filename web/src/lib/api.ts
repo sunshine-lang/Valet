@@ -1,15 +1,13 @@
-import { directMode, directThread, directRun, loadTrace, agentRequest, row, saveDirectConfig } from './agui'
+import { directMode, directThread, agentRequest, saveDirectConfig } from './agui'
 import type {
   AgentConfig,
   ChatSession,
   MessageFeedback,
   ProviderInfo,
-  Run,
   SessionDetail,
   ScheduledTask,
   SkillDetail,
   SkillInfo,
-  Step,
   StreamEvent,
   ToolInfo,
   Usage,
@@ -150,22 +148,6 @@ export const api = {
   ) => streamEvents(`/api/runs/${runId}/confirm`, { tool_call_id: toolCallId, choice }, onEvent),
   cancelRun: (runId: string) =>
     request<{ cancelled: boolean }>(`/api/runs/${runId}/cancel`, { method: 'POST' }),
-
-  listRuns: async (params: { status?: string; limit?: number; offset?: number } = {}) => {
-    const q = new URLSearchParams()
-    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') q.set(k, String(v))
-    if (!directMode) return request<{ total: number; items: Run[] }>(`/api/runs?${q}`)
-    const end = (params.offset ?? 0) + (params.limit ?? 50)
-    q.set('offset', '0'); q.set('limit', String(end))
-    const [legacy, direct] = await Promise.all([
-      request<{ total: number; items: Run[] }>(`/api/runs?${q}`).catch(() => ({total: 0, items: []})),
-      agentRequest<Parameters<typeof row>[0][]>('/runs'),
-    ])
-    const rows = direct.filter(t => !params.status || t.status === params.status).map(row)
-    return { total: legacy.total + rows.length, items: [...legacy.items, ...rows]
-      .sort((a,b) => b.started_at.localeCompare(a.started_at)).slice(params.offset ?? 0, end) }
-  },
-  getRun: (id: string) => directRun(id) ? loadTrace(id) : request<{ run: Run; steps: Step[] }>(`/api/runs/${id}`),
 
   getAgentConfig: () =>
     request<{ config: AgentConfig; defaults: AgentConfig; updated_at: string | null }>(
