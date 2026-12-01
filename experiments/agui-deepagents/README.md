@@ -100,3 +100,11 @@ sqlite3 .valet/agent.sqlite3 'select thread, call_id, text, invocations from not
 | 在两个新聊天里用相同文字整理进度，分别不选和点选内置 `write-output` | 未选时直接回复文字；选中时能在模型请求中核对到技能正文，随后实际调用 `write_file`，收到 `Updated file /outputs/progress_summary.txt` |
 
 断言另覆盖工具被关闭时的强制调用、未知技能被拒绝、上一轮选中的技能在下一轮不再注入，以及暂停后修改设置并重启仍能用原审批恢复。
+
+## 联网搜索和网页读取
+
+在实验后端环境或本目录的 `.env` 中设置 `TAVILY_API_KEY`，并重启 8311 服务。打开原聊天页的「设置 → 工具」，分别开启 `web_search` 和 `web_fetch`。已保存的工具选择会保留，新工具可以在这里打开。
+
+- `web_search` 使用 Tavily 搜索关键词，默认返回 5 条结果（可选 1–8 条），包含标题、来源链接和摘要。密钥只由后端读取。
+- `web_fetch` 读取公开静态网页正文，并沿用 Valet 已有的地址检查、重定向检查、大小限制和分页。网页不需要 Tavily 密钥。
+- 可以问「请搜索 Python PEP 20，打开官方页面，核对英文标题和作者，并附上来源链接」。运行时可展开搜索和读取卡片查看实际参数与结果。查找依赖搜索，已知网址可以直接读取。

@@ -5,8 +5,10 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
+from agent_api.config import Settings
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
@@ -154,6 +156,48 @@ class LabTests(unittest.TestCase):
             other = client.put("/api/agent/config", json=cfg)
             self.assertEqual(other.status_code, 200)
             self.assertFalse(other.json()["config"]["api_key_set"])
+
+    def test_network_tools_are_independent_and_missing_key_returns_tool_error(self):
+        model = ScriptedModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "search1",
+                            "name": "web_search",
+                            "args": {"query": "test"},
+                        }
+                    ],
+                ),
+                AIMessage(content="unavailable"),
+            ]
+        )
+        with (
+            TestClient(build_app(model)) as client,
+            patch(
+                "agent_api.tools.live.get_settings",
+                return_value=Settings(_env_file=None, tavily_api_key=""),
+            ),
+        ):
+            catalog = {t["name"]: t for t in client.get("/api/agent/tools").json()}
+            self.assertEqual(catalog["web_search"]["parameters"]["required"], ["query"])
+            self.assertEqual(catalog["web_fetch"]["parameters"]["required"], ["url"])
+            cfg = client.get("/api/agent/config").json()["config"]
+            cfg["enabled_tools"].remove("web_fetch")
+            config = client.put("/api/agent/config", json=cfg).json()["config"]
+            self.assertIn("web_search", config["enabled_tools"])
+            self.assertNotIn("web_fetch", config["enabled_tools"])
+            self.events(
+                client,
+                "search-test",
+                [{"id": "u", "role": "user", "content": "search"}],
+            )
+            snapshot = client.get("/api/agent/threads/search-test").json()
+            receipt = next(m for m in snapshot["messages"] if m["role"] == "tool")
+            error = json.loads(receipt["content"])
+            self.assertEqual(error["error"], "network_tool_error")
+            self.assertIn("TAVILY_API_KEY", error["message"])
 
     def test_disabled_builtin_cannot_execute(self):
         model = ScriptedModel(

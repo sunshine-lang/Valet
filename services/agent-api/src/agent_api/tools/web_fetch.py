@@ -113,6 +113,10 @@ class WebFetch(Tool):
             return _url(value)
 
     async def run(self, args: Args, ctx: ToolContext) -> dict[str, Any]:
+        return await self.fetch(args)
+
+    @staticmethod
+    async def fetch(args: Args) -> dict[str, Any]:
         try:
             async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
                 return await _fetch(

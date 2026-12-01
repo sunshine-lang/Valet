@@ -26,6 +26,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import Field
 
+from network_tools import NETWORK_TOOLS
 from runtime_policy import CallEvidence, RuntimeSettings, TurnPolicy
 
 load_dotenv()
@@ -132,9 +133,10 @@ def build_app(model, database=":memory:"):
 
         try:
             async with AsyncSqliteSaver.from_conn_string(str(database)) as saver:
+                custom_tools = [double_number, save_note, *NETWORK_TOOLS]
                 graph = create_deep_agent(
                     model=model,
-                    tools=[double_number, save_note],
+                    tools=custom_tools,
                     checkpointer=saver,
                     interrupt_on={
                         "save_note": {"allowed_decisions": ["approve", "reject"]}
@@ -153,7 +155,7 @@ def build_app(model, database=":memory:"):
                     enabled = cfg.enabled_tools if cfg.tool_calling else []
                     policy = TurnPolicy(enabled, skills)
                     custom = [
-                        t for t in (double_number, save_note) if t.name in enabled
+                        t for t in custom_tools if t.name in enabled
                     ]
                     approval = (
                         {"save_note": {"allowed_decisions": ["approve", "reject"]}}
@@ -266,7 +268,7 @@ def build_app(model, database=":memory:"):
                 "description": t.description,
                 "parameters": t.tool_call_schema.model_json_schema(),
                 "requires_confirmation": t.name == "save_note",
-                "timeout_s": app.state.settings.current().run_timeout_s,
+                "timeout_s": (t.metadata or {}).get("timeout_s", app.state.settings.current().run_timeout_s),
                 "example": False,
                 "probes": "Deep Agents",
             }

@@ -114,7 +114,7 @@ class WebSearch(Tool):
     name = "web_search"
     description = (
         "联网搜索，用来查新闻、最新事实，以及模型自己不确定的信息。"
-        "用用户正在使用的语言搜一次，不要再用另一种语言搜一遍。返回标题、链接和摘要。"
+        "用用户正在使用的语言搜一次，不要再用另一种语言搜一遍。返回标题、链接和摘要；回答时附采用的来源链接。"
     )
     probes = "真实接口：博查或 Tavily"
     permission = "network"
@@ -132,7 +132,7 @@ class WebSearch(Tool):
             if settings.bocha_api_key:
                 return await _bocha(args.query, args.count, settings.bocha_api_key)
             if settings.tavily_api_key:
-                return await _tavily(args.query, args.count, settings.tavily_api_key)
+                return await search_tavily(args)
         except httpx.HTTPError as error:
             raise ToolError(f"搜索服务暂时不可用：{error.__class__.__name__}") from error
         raise ToolError(
@@ -160,20 +160,30 @@ async def _bocha(query: str, count: int, api_key: str) -> dict[str, Any]:
     }
 
 
-async def _tavily(query: str, count: int, api_key: str) -> dict[str, Any]:
-    async with httpx.AsyncClient(timeout=18) as client:
-        response = await client.post(
-            "https://api.tavily.com/search",
-            json={"api_key": api_key, "query": query, "max_results": count},
-        )
-        response.raise_for_status()
-        payload = response.json()
+async def search_tavily(args: WebSearch.Args) -> dict[str, Any]:
+    """Run a validated search using the server's Tavily credentials."""
+    key = get_settings().tavily_api_key
+    if not key:
+        raise ToolError("未配置 TAVILY_API_KEY，请在后端设置后重启。")
+    try:
+        async with httpx.AsyncClient(timeout=18) as client:
+            response = await client.post(
+                "https://api.tavily.com/search",
+                headers={"Authorization": f"Bearer {key}"},
+                json={"query": args.query, "max_results": args.count},
+            )
+            response.raise_for_status()
+            payload = response.json()
+    except httpx.HTTPStatusError as error:
+        raise ToolError(f"Tavily 搜索失败：HTTP {error.response.status_code}") from error
+    except httpx.HTTPError as error:
+        raise ToolError(f"Tavily 搜索暂时不可用：{error.__class__.__name__}") from error
     return {
-        "query": query,
+        "query": args.query,
         "provider": "tavily",
         "results": [
             {"title": item.get("title"), "url": item.get("url"), "snippet": item.get("content")}
-            for item in (payload.get("results") or [])[:count]
+            for item in (payload.get("results") or [])[:args.count]
         ],
     }
 

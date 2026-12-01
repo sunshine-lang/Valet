@@ -11,14 +11,14 @@ const open = ref(false)
 
 const actions: Record<string, string> = {
   read_file: '查看文件', write_file: '写入文件', edit_file: '修改文件', str_replace: '修改文件',
-  ls: '查看目录', glob: '查找文件', grep: '搜索文件内容', web_fetch: '读取网页',
+  ls: '查看目录', glob: '查找文件', grep: '搜索文件内容', web_fetch: '读取网页', web_search: '联网搜索',
   double_number: '计算翻倍', save_note: '保存便签',
 }
 const args = computed(() => parseJson(props.call.arguments))
 const target = computed(() => {
   if (!args.value || typeof args.value !== 'object') return ''
   const a = args.value as Record<string, unknown>
-  const value = a.file_path ?? a.path ?? a.url ?? a.pattern
+  const value = props.call.name === 'web_search' ? a.query : a.file_path ?? a.path ?? a.url ?? a.pattern
   if (typeof value === 'string' && value) {
     if (/^https?:\/\//i.test(value)) {
       try {
@@ -35,7 +35,7 @@ const target = computed(() => {
 const icon = computed(() => {
   if (['write_file', 'edit_file', 'str_replace'].includes(props.call.name)) return FilePenLineIcon
   if (props.call.name === 'read_file') return FileTextIcon
-  if (props.call.name === 'web_fetch') return GlobeIcon
+  if (['web_fetch', 'web_search'].includes(props.call.name)) return GlobeIcon
   return WrenchIcon
 })
 
