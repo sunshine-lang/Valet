@@ -408,7 +408,7 @@ watch(
                   {{ skillTitle(name) }}
                 </span>
               </div>
-              <p v-if="g.user.content" class="whitespace-pre-wrap">{{ g.user.content }}</p>
+              <p v-if="g.user.content" class="whitespace-pre-wrap wrap-anywhere">{{ g.user.content }}</p>
             </div>
             <MessageActions v-if="g.user.content" :message="g.user" />
           </div>
