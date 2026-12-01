@@ -1,5 +1,5 @@
 import type { AgentSubscriber, ResumeEntry } from '@ag-ui/client'
-import type { ChatSession, Message, MessageFeedback, PendingConfirmation, Run, Step, ToolCall } from './types'
+import type { AgentConfig, ChatSession, Message, MessageFeedback, PendingConfirmation, Run, Step, ToolCall } from './types'
 
 export const directMode = import.meta.env.MODE === 'agui'
 export const directThread = (id: string) => id.startsWith('ag-')
@@ -22,8 +22,20 @@ export async function agentRequest<T>(path: string, init?: RequestInit): Promise
   return response.json()
 }
 
+let saving: Promise<unknown> | undefined
+export function saveDirectConfig(config: AgentConfig & { api_key?: string }) {
+  const body = JSON.stringify(config)
+  const write = (saving ?? Promise.resolve()).catch(() => undefined).then(() =>
+    agentRequest<{config: AgentConfig}>('/config', {method: 'PUT', body}))
+  saving = write
+  const clear = () => { if (saving === write) saving = undefined }
+  void write.then(clear, clear)
+  return write
+}
+
 interface Turn {
   id: string; thread: string; user_id: string; text: string
+  config_snapshot?: Run['config_snapshot']; skill_names?: string[]
   started_at: string; ended_at: string | null; status: Run['status']; error: string | null
 }
 interface Review { id: string; actions: { id: string; name: string; args: Record<string, unknown> }[] }
@@ -36,7 +48,7 @@ interface Snapshot {
 
 export function row(t: Turn): Run {
   return { id: t.id, session_id: t.thread, input_text: t.text, started_at: t.started_at,
-    ended_at: t.ended_at, status: t.status, error: t.error, stop_reason: null, config_snapshot: null,
+    ended_at: t.ended_at, status: t.status, error: t.error, stop_reason: null, config_snapshot: t.config_snapshot ?? null,
     llm_calls: 0, tool_calls: 0, input_tokens: 0, output_tokens: 0, cost_cny: 0,
     duration_ms: t.ended_at ? Date.parse(t.ended_at) - Date.parse(t.started_at) : null }
 }
@@ -58,6 +70,7 @@ export function message(id: string, run: Run, role: Message['role'], content: st
 
 export function project(snap: Snapshot) {
   const runs = snap.turns.map(row)
+  const selected = new Map(snap.turns.map(t => [t.user_id, t.skill_names ?? []]))
   const owners = new Map(snap.turns.map((t, i) => [t.user_id, runs[i]!]))
   const messages: Message[] = []
   const steps = new Map<string, Step>()
@@ -66,6 +79,7 @@ export function project(snap: Snapshot) {
     if (raw.role === 'user') run = owners.get(raw.id)
     if (!run) continue
     const m = message(raw.id, run, raw.role, raw.content ?? '', messages.length + 1)
+    if (raw.role === 'user') m.skill_names = selected.get(raw.id) ?? []
     m.feedback = snap.feedback[raw.id] ?? null
     if (raw.role === 'assistant') {
       run.llm_calls++
@@ -117,6 +131,7 @@ export type DirectDetail = Awaited<ReturnType<typeof loadThread>>
 
 export async function execute(threadId: string, run: Run, input: Message | null, resume: ResumeEntry[] | undefined,
   update: (step: Step) => void, delta: (text: string) => void) {
+  await saving
   const { HttpAgent } = await import('@ag-ui/client')
   const agent = new HttpAgent({ url: base, threadId,
     initialMessages: input ? [{ id: input.id, role: 'user', content: input.content }] : [] })
@@ -141,5 +156,5 @@ export async function execute(threadId: string, run: Run, input: Message | null,
     },
     onRunErrorEvent: ({ event }) => { throw new Error(event.message) },
   }
-  await agent.runAgent({ runId: input ? run.id : 'agr-' + crypto.randomUUID(), resume }, subscriber)
+  await agent.runAgent({ runId: input ? run.id : 'agr-' + crypto.randomUUID(), resume, forwardedProps: input ? {skills: input.skill_names ?? []} : {} }, subscriber)
 }

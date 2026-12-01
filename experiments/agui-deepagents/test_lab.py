@@ -73,6 +73,12 @@ class LabTests(unittest.TestCase):
                         [{"id": "user1", "role": "user", "content": "请保存便签"}],
                     )
                     (interrupt,) = paused[-1]["outcome"]["interrupts"]
+                    # An already-paused run must keep the tool and model selected at admission.
+                    cfg = client.get("/api/agent/config").json()["config"]
+                    cfg.update(model="new-default", enabled_tools=[])
+                    self.assertEqual(
+                        client.put("/api/agent/config", json=cfg).status_code, 200
+                    )
                 with sqlite3.connect(db) as verifier:
                     self.assertEqual(
                         verifier.execute("SELECT count(*) FROM notes").fetchone()[0], 0
@@ -83,6 +89,19 @@ class LabTests(unittest.TestCase):
                 ) as client:
                     restored = client.get("/api/agent/threads/" + thread).json()
                     self.assertEqual(restored["pending"][0]["id"], interrupt["id"])
+                    self.assertEqual(
+                        client.get("/api/agent/config").json()["config"][
+                            "enabled_tools"
+                        ],
+                        [],
+                    )
+                    self.assertIn(
+                        "save_note",
+                        restored["turns"][0]["config_snapshot"]["enabled_tools"],
+                    )
+                    self.assertNotEqual(
+                        restored["turns"][0]["config_snapshot"]["model"], "new-default"
+                    )
                     self.assertEqual(
                         restored["turns"][0]["status"], "awaiting_confirmation"
                     )
@@ -118,6 +137,85 @@ class LabTests(unittest.TestCase):
                     self.assertEqual(
                         receipts, [("example", 1)] if decision == "approve" else []
                     )
+
+    def test_saved_key_is_bound_to_provider_and_endpoint(self):
+        with TestClient(build_app(ScriptedModel(responses=[]))) as client:
+            cfg = client.get("/api/agent/config").json()["config"]
+            cfg.update(
+                provider="custom",
+                api_base="https://example.invalid/v1",
+                api_key="unit-test-placeholder",
+            )
+            response = client.put("/api/agent/config", json=cfg)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("unit-test-placeholder", response.text)
+            self.assertTrue(response.json()["config"]["api_key_set"])
+            cfg.update(api_key="", api_base="https://another.invalid/v1")
+            other = client.put("/api/agent/config", json=cfg)
+            self.assertEqual(other.status_code, 200)
+            self.assertFalse(other.json()["config"]["api_key_set"])
+
+    def test_disabled_builtin_cannot_execute(self):
+        model = ScriptedModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "forced",
+                            "name": "write_file",
+                            "args": {"file_path": "/probe", "content": "bad"},
+                        }
+                    ],
+                ),
+                AIMessage(content="done"),
+            ]
+        )
+        with TestClient(build_app(model)) as c:
+            cfg = c.get("/api/agent/config").json()["config"]
+            cfg["enabled_tools"].remove("write_file")
+            self.assertEqual(c.put("/api/agent/config", json=cfg).status_code, 200)
+            self.events(
+                c, "disabled", [{"id": "u", "role": "user", "content": "do it"}]
+            )
+            snap = c.get("/api/agent/threads/disabled").json()
+            receipt = next(m for m in snap["messages"] if m["role"] == "tool")
+            self.assertIn("已关闭", receipt["content"])
+            self.assertNotIn(
+                "write_file", snap["turns"][0]["config_snapshot"]["enabled_tools"]
+            )
+
+    def test_selected_skill_is_scoped_to_the_turn(self):
+        model = ScriptedModel(
+            responses=[AIMessage(content="one"), AIMessage(content="two")]
+        )
+        with TestClient(build_app(model)) as c:
+            for i, names in enumerate([["write-output"], []]):
+                self.events(
+                    c,
+                    "skill-test",
+                    [{"id": str(i), "role": "user", "content": "整理文字"}],
+                    forwardedProps={"skills": names},
+                )
+            turns = c.get("/api/agent/threads/skill-test").json()["turns"]
+            self.assertEqual([t["skill_names"] for t in turns], [["write-output"], []])
+            loaded = [
+                [s["name"] for s in t["model_calls"][0]["loaded_skills"]] for t in turns
+            ]
+            self.assertEqual(loaded, [["write-output"], []])
+            invalid = c.post(
+                "/api/agent",
+                json={
+                    "threadId": "skill-test",
+                    "runId": "bad",
+                    "messages": [{"id": "bad", "role": "user", "content": "go"}],
+                    "tools": [],
+                    "context": [],
+                    "state": {},
+                    "forwardedProps": {"skills": ["not-a-real-installed-skill"]},
+                },
+            )
+            self.assertEqual(invalid.status_code, 422)
 
     def test_threads_do_not_share_checkpoints(self):
         model = ScriptedModel(

@@ -6,7 +6,7 @@ import os
 import sqlite3
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
@@ -15,7 +15,9 @@ from ag_ui.core import RunAgentInput
 from ag_ui.encoder import EventEncoder
 from ag_ui_langgraph import LangGraphAgent
 from ag_ui_langgraph.utils import langchain_messages_to_agui
+from agent_api.agent.settings import AgentSettings
 from deepagents import create_deep_agent
+from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -24,11 +26,13 @@ from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import Field
 
+from runtime_policy import CallEvidence, RuntimeSettings, TurnPolicy
+
 load_dotenv()
 
 
 def now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def config(thread):
@@ -95,6 +99,10 @@ def build_app(model, database=":memory:"):
         db.row_factory = sqlite3.Row
         db.executescript("""
           PRAGMA journal_mode=WAL;
+          CREATE TABLE IF NOT EXISTS runtime_settings(id INTEGER PRIMARY KEY, data TEXT, updated_at TEXT);
+          CREATE TABLE IF NOT EXISTS runtime_keys(provider TEXT, base TEXT, secret TEXT, PRIMARY KEY(provider,base));
+          CREATE TABLE IF NOT EXISTS turn_policy(turn TEXT PRIMARY KEY, config TEXT NOT NULL, skills TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS model_calls(attempt TEXT, call TEXT, data TEXT, PRIMARY KEY(attempt,call));
           CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, title TEXT, created_at TEXT, updated_at TEXT);
           CREATE TABLE IF NOT EXISTS turns(id TEXT PRIMARY KEY, thread TEXT, user_id TEXT, text TEXT,
             started_at TEXT, ended_at TEXT, status TEXT, error TEXT, UNIQUE(thread,user_id));
@@ -133,14 +141,55 @@ def build_app(model, database=":memory:"):
                     },
                     system_prompt="你是 Valet 中文助手。普通聊天直接回答。翻倍必须调用 double_number；保存便签调用 save_note，由系统审批。只根据工具结果报告成功或拒绝。简短回答。",
                 )
-                bridge = LangGraphAgent(
-                    name="lab",
-                    graph=graph,
-                    emit_interrupt_outcome=True,
-                    enable_legacy_on_interrupt_event=False,
-                    emit_raw_events=False,
-                )
-                app.state.graph, app.state.bridge, app.state.db = graph, bridge, db
+                catalog = dict(graph.nodes["tools"].bound.tools_by_name)
+                # StateBackend implements file operations, but has no shell executor.
+                catalog.pop("execute", None)
+                settings = RuntimeSettings(db, model, catalog)
+                app.state.settings, app.state.catalog = settings, catalog
+                app.state.graph, app.state.db = graph, db
+
+                def turn_bridge(cfg, skills, evidence):
+                    selected_model = settings.make_model(cfg)
+                    enabled = cfg.enabled_tools if cfg.tool_calling else []
+                    policy = TurnPolicy(enabled, skills)
+                    custom = [
+                        t for t in (double_number, save_note) if t.name in enabled
+                    ]
+                    approval = (
+                        {"save_note": {"allowed_decisions": ["approve", "reject"]}}
+                        if "save_note" in enabled
+                        else {}
+                    )
+                    turn_graph = create_deep_agent(
+                        model=selected_model,
+                        tools=custom,
+                        middleware=[policy],
+                        system_prompt=cfg.system_prompt,
+                        checkpointer=saver,
+                        interrupt_on=approval,
+                        subagents=[
+                            {
+                                **GENERAL_PURPOSE_SUBAGENT,
+                                "model": selected_model,
+                                "tools": custom,
+                                "middleware": [policy],
+                                "interrupt_on": approval,
+                            }
+                        ],
+                    )
+                    return LangGraphAgent(
+                        name="lab",
+                        graph=turn_graph,
+                        config={
+                            "callbacks": [evidence],
+                            "recursion_limit": 2 * cfg.max_steps + 8,
+                        },
+                        emit_interrupt_outcome=True,
+                        enable_legacy_on_interrupt_event=False,
+                        emit_raw_events=False,
+                    )
+
+                app.state.turn_bridge = turn_bridge
                 # A crash between the graph checkpoint and the UI index must not lose an approval.
                 for turn in db.execute(
                     "SELECT * FROM turns WHERE status='running'"
@@ -191,14 +240,86 @@ def build_app(model, database=":memory:"):
                 (stamp, turn),
             )
 
+    @app.get("/api/agent/config")
+    async def read_config():
+        settings = app.state.settings
+        updated = app.state.db.execute(
+            "SELECT updated_at FROM runtime_settings WHERE id=1"
+        ).fetchone()
+        return {
+            "config": settings.public(settings.current()),
+            "defaults": settings.public(settings.defaults),
+            "updated_at": updated[0] if updated else None,
+        }
+
+    @app.put("/api/agent/config")
+    async def write_config(body: AgentSettings):
+        async with transaction(app.state.db):
+            app.state.settings.save(body, now())
+        return await read_config()
+
+    @app.get("/api/agent/tools")
+    async def tools():
+        return [
+            {
+                "name": t.name,
+                "description": t.description,
+                "parameters": t.tool_call_schema.model_json_schema(),
+                "requires_confirmation": t.name == "save_note",
+                "timeout_s": app.state.settings.current().run_timeout_s,
+                "example": False,
+                "probes": "Deep Agents",
+            }
+            for t in app.state.catalog.values()
+        ]
+
+    @app.get("/api/agent/providers")
+    async def providers():
+        return app.state.settings.providers()
+
+    @app.post("/api/agent/model-test")
+    async def test_connection(body: AgentSettings):
+        try:
+            await app.state.settings.make_model(body).ainvoke("Reply OK.")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(400, f"模型连接失败：{type(exc).__name__}") from exc
+        return {"ok": True}
+
+    def turn_rows(where, args=()):
+        result = []
+        db = app.state.db
+        for r in db.execute(
+            f"SELECT t.*,p.config,p.skills FROM turns t LEFT JOIN turn_policy p ON p.turn=t.id {where}",
+            args,
+        ):
+            row = dict(r)
+            row["config_snapshot"] = json.loads(row.pop("config") or "null")
+            row["skill_names"] = [
+                item["name"] for item in json.loads(row.pop("skills") or "[]")
+            ]
+            row["model_calls"] = [
+                json.loads(c[0])
+                for c in db.execute(
+                    "SELECT data FROM model_calls JOIN attempts ON attempt=attempts.id WHERE turn=? ORDER BY model_calls.rowid",
+                    (row["id"],),
+                )
+            ]
+            result.append(row)
+        return result
+
     @app.get("/api/agent/health")
-    def health():
+    async def health():
+        settings = app.state.settings
+        cfg = settings.current()
         return {
             "ok": True,
             "name": "Valet",
             "llm_provider": "ag-ui",
-            "llm_configured": True,
-            "model": getattr(model, "model_name", "test"),
+            "llm_configured": bool(settings.credentials(cfg)[0])
+            or not isinstance(model, ChatOpenAI),
+            "model": cfg.model,
             "setup_message": None,
         }
 
@@ -232,12 +353,7 @@ def build_app(model, database=":memory:"):
             raise HTTPException(404, "会话不存在")
         state = await app.state.graph.aget_state(config(thread))
         messages = langchain_messages_to_agui(state.values.get("messages", []))
-        turns = [
-            dict(r)
-            for r in db.execute(
-                "SELECT * FROM turns WHERE thread=? ORDER BY started_at", (thread,)
-            )
-        ]
+        turns = turn_rows("WHERE t.thread=? ORDER BY t.started_at", (thread,))
         rejected = [
             cid
             for r in db.execute(
@@ -266,12 +382,7 @@ def build_app(model, database=":memory:"):
 
     @app.get("/api/agent/runs")
     async def list_runs():
-        return [
-            dict(r)
-            for r in app.state.db.execute(
-                "SELECT * FROM turns WHERE thread LIKE 'ag-%' ORDER BY started_at DESC"
-            )
-        ]
+        return turn_rows("WHERE t.thread LIKE 'ag-%' ORDER BY t.started_at DESC")
 
     @app.get("/api/agent/runs/{turn}")
     async def trace(turn: str):
@@ -300,6 +411,14 @@ def build_app(model, database=":memory:"):
             await app.state.graph.checkpointer.adelete_thread(thread)
             db = app.state.db
             async with transaction(db):
+                db.execute(
+                    "DELETE FROM model_calls WHERE attempt IN (SELECT attempts.id FROM attempts JOIN turns ON turns.id=attempts.turn WHERE thread=?)",
+                    (thread,),
+                )
+                db.execute(
+                    "DELETE FROM turn_policy WHERE turn IN (SELECT id FROM turns WHERE thread=?)",
+                    (thread,),
+                )
                 db.execute(
                     "DELETE FROM attempts WHERE turn IN (SELECT id FROM turns WHERE thread=?)",
                     (thread,),
@@ -382,9 +501,35 @@ def build_app(model, database=":memory:"):
                 if not isinstance(user.content, str):
                     raise HTTPException(422, "当前实验支持文本消息")
                 turn, incoming = body.run_id, [user]
+            settings = app.state.settings
+            cfg = settings.current()
+            skills = []
+            if body.resume:
+                saved = db.execute(
+                    "SELECT config,skills FROM turn_policy WHERE turn=?", (turn,)
+                ).fetchone()
+                cfg = settings.defaults  # P0 checkpoints predate per-turn configuration.
+                if saved:
+                    cfg = AgentSettings.model_validate_json(saved["config"])
+                    skills = json.loads(saved["skills"])
+            else:
+                props = body.forwarded_props or {}
+                if not isinstance(props, dict):
+                    raise HTTPException(422, "本轮选项必须是对象")
+                skills = await settings.select_skills(props.get("skills", []))
+            evidence = CallEvidence(skills)
+            bridge = app.state.turn_bridge(cfg, skills, evidence)
             stamp = now()
             async with transaction(db):
                 if not body.resume:
+                    db.execute(
+                        "INSERT INTO turn_policy VALUES(?,?,?)",
+                        (
+                            turn,
+                            json.dumps(cfg.snapshot_dict()),
+                            json.dumps(skills, ensure_ascii=False),
+                        ),
+                    )
                     db.execute(
                         "INSERT OR IGNORE INTO threads VALUES(?,?,?,?)",
                         (thread, "新对话", stamp, stamp),
@@ -422,7 +567,7 @@ def build_app(model, database=":memory:"):
             async def execute():
                 try:
                     terminal = False
-                    async for event in app.state.bridge.clone().run(clean):
+                    async for event in bridge.run(clean):
                         if event.type == "RUN_FINISHED":
                             final = await app.state.graph.aget_state(config(thread))
                             await update_status(
@@ -453,7 +598,7 @@ def build_app(model, database=":memory:"):
                                 )
                             )
                         )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 -- turn unexpected execution failures into terminal AG-UI events
                     await update_status(turn, "failed", str(exc))
                     if subscribed:
                         from ag_ui.core import RunErrorEvent
@@ -462,8 +607,22 @@ def build_app(model, database=":memory:"):
                             encoder.encode(RunErrorEvent(message=str(exc)))
                         )
                 finally:
-                    active.pop(thread, None)
-                    queue.put_nowait(None)
+                    try:
+                        async with transaction(db):
+                            db.executemany(
+                                "INSERT OR REPLACE INTO model_calls VALUES(?,?,?)",
+                                [
+                                    (
+                                        body.run_id,
+                                        cid,
+                                        json.dumps(call, ensure_ascii=False),
+                                    )
+                                    for cid, call in evidence.calls.items()
+                                ],
+                            )
+                    finally:
+                        active.pop(thread, None)
+                        queue.put_nowait(None)
 
             active[thread] = asyncio.create_task(execute())
 
@@ -482,8 +641,7 @@ def build_app(model, database=":memory:"):
 
 def create_app():
     key = os.getenv("LAB_MODEL_API_KEY") or os.getenv("DASHSCOPE_API_KEY")
-    if not key:
-        raise RuntimeError("请在实验目录的 .env 设置 LAB_MODEL_API_KEY。")
+    # The settings page can supply credentials after startup.
     database = Path(
         os.getenv("LAB_STATE_DB", Path(__file__).parent / ".valet" / "agent.sqlite3")
     ).resolve()
@@ -491,7 +649,7 @@ def create_app():
     return build_app(
         ChatOpenAI(
             model=os.getenv("LAB_MODEL", "qwen-plus"),
-            api_key=key,
+            api_key=key or "not-configured",
             base_url=os.getenv(
                 "LAB_MODEL_BASE_URL",
                 "https://dashscope.aliyuncs.com/compatible-mode/v1",

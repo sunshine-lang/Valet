@@ -1,4 +1,4 @@
-import { directMode, directThread, directRun, loadTrace, agentRequest, row } from './agui'
+import { directMode, directThread, directRun, loadTrace, agentRequest, row, saveDirectConfig } from './agui'
 import type {
   AgentConfig,
   ChatSession,
@@ -174,10 +174,10 @@ export const api = {
 
   getAgentConfig: () =>
     request<{ config: AgentConfig; defaults: AgentConfig; updated_at: string | null }>(
-      '/api/agent-config',
+      directMode ? '/api/agent/config' : '/api/agent-config',
     ),
   updateAgentConfig: (config: AgentConfig & { api_key?: string }) =>
-    request<{ config: AgentConfig }>('/api/agent-config', {
+    directMode ? saveDirectConfig(config) : request<{ config: AgentConfig }>('/api/agent-config', {
       method: 'PUT',
       body: JSON.stringify(config),
     }),
@@ -188,12 +188,12 @@ export const api = {
     model: string
     thinking: boolean
   }) =>
-    request<{ ok: boolean }>('/api/model-config/test', {
+    request<{ ok: boolean }>(directMode ? '/api/agent/model-test' : '/api/model-config/test', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  listTools: () => request<ToolInfo[]>('/api/tools'),
-  listProviders: () => request<ProviderInfo[]>('/api/providers'),
+  listTools: () => request<ToolInfo[]>(directMode ? '/api/agent/tools' : '/api/tools'),
+  listProviders: () => request<ProviderInfo[]>(directMode ? '/api/agent/providers' : '/api/providers'),
   listModels: () => request<ModelInfo[]>('/api/models'),
   usageToday: () => request<Usage>('/api/usage/today'),
   listSchedules: () => request<ScheduledTask[]>('/api/schedules'),

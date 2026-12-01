@@ -235,12 +235,13 @@ export const useChatStore = defineStore('chat', () => {
     const id = await ensureSession()
     if (direct.directMode) {
       if (!direct.directThread(id)) return toast.error('此会话来自旧运行时，请新建对话使用 Deep Agents。')
-      if (files.length || skills.length) return toast.error('当前实验支持文本聊天。')
+      if (files.length) return toast.error('当前实验尚不支持附件。')
       if (busy.value || pending.value) return toast.error('请先完成当前运行或审批。')
       const userId = crypto.randomUUID()
       const run = direct.row({ id: 'agr-' + crypto.randomUUID(), thread: id, user_id: userId,
         text, status: 'running', error: null, started_at: new Date().toISOString(), ended_at: null })
-      const input = direct.message(userId, run, 'user', text, messages.value.length + 1)
+      const input = direct.message(userId, run, 'user', text || '请按本轮指定技能处理。', messages.value.length + 1)
+      input.skill_names = [...skills]
       handle({ event: 'run.started', data: { run, user_message: input } })
       return runDirect(id, run, input)
     }
