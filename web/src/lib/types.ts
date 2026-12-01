@@ -185,14 +185,6 @@ export interface JsonSchema {
   [key: string]: unknown
 }
 
-export interface ModelInfo {
-  id: string
-  label: string
-  description: string
-  input_price?: number
-  output_price?: number
-}
-
 export interface ProviderInfo {
   id: string
   name: string
