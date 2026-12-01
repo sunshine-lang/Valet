@@ -24,7 +24,6 @@ function loadStore(code, hot) {
     },
     ApiError: class extends Error {},
     useSessionsStore: () => ({}),
-    useTraceStore: () => ({}),
   }
   const prepared = code
     .replace(/^import .*\n/gm, '')

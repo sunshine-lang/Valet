@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import {
-  ActivityIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   ClapperboardIcon,
@@ -20,20 +19,16 @@ import PageHeader from '@/components/PageHeader.vue'
 import RunActivity from '@/components/RunActivity.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import ToolCallCard from '@/components/ToolCallCard.vue'
-import TraceDrawer from '@/components/TraceDrawer.vue'
-import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { formatCost, formatTokens, STOP_REASON_LABELS } from '@/lib/format'
 import type { AgentConfig, Message, ProviderInfo, Run, Step, ToolCall, ToolInfo, WorkspaceFile } from '@/lib/types'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
-import { useTraceStore } from '@/stores/traces'
 
 const route = useRoute()
 const router = useRouter()
 const chat = useChatStore()
 const sessions = useSessionsStore()
-const traces = useTraceStore()
 
 const agentConfig = ref<AgentConfig | null>(null)
 const tools = ref<ToolInfo[]>([])
@@ -49,8 +44,6 @@ const input = ref('')
 const previewPrompt = ref('')
 const composer = ref<{ focus: () => void }>()
 const workspaceFiles = ref<WorkspaceFile[]>([])
-const traceOpen = ref(false)
-const traceRunId = ref<string | null>(null)
 const scroller = ref<HTMLElement>()
 const stickToBottom = ref(true)
 let lastScrollTop = 0
@@ -111,7 +104,6 @@ const isEmpty = computed(() => !sessionId.value && chat.messages.length === 0)
 watch(
   sessionId,
   (id) => {
-    traceRunId.value = null
     if (id) chat.open(id)
     else if (!chat.busy) chat.reset()
   },
@@ -225,10 +217,10 @@ const activityRows = computed(() => {
   for (const group of groups.value) {
     const rows = new Map<string, ActivityRow>()
     const streamed = new Map<string, ActivityRow>()
-    const steps = group.run ? traces.traces[group.run.id]?.steps ?? [] : []
+    const steps = group.run ? chat.toolStepsByRun[group.run.id] ?? [] : []
     for (const step of steps) {
       const id = step.attributes['gen_ai.tool.call.id']
-      if (step.type !== 'tool_call' || !step.attributes.agui || typeof id !== 'string') continue
+      if (typeof id !== 'string') continue
       const row: ActivityRow = {
         key: step.id,
         call: { id, name: step.name, arguments: JSON.stringify(step.input ?? {}) },
@@ -254,8 +246,6 @@ const activityRows = computed(() => {
   return all
 })
 
-const latestRunId = computed(() => chat.runs.at(-1)?.id ?? null)
-
 function isLive(g: RunGroup) {
   return !!g.run && g.run.id === chat.activeRunId
 }
@@ -269,11 +259,6 @@ function isWorking(g: RunGroup) {
 function hasActivityBody(g: RunGroup) {
   if (activityRows.value[g.key]?.length || g.assistant.some((m) => m.reasoning)) return true
   return chat.thinking?.runId === g.run?.id
-}
-
-function openTrace(runId: string | null) {
-  traceRunId.value = runId
-  traceOpen.value = true
 }
 
 const outputs = computed(() => workspaceFiles.value.filter((file) => file.zone === 'outputs'))
@@ -345,21 +330,7 @@ watch(
 </script>
 
 <template>
-  <PageHeader :title="isEmpty ? '新对话' : title">
-    <template #actions>
-      <Button
-        v-if="!isEmpty"
-        variant="outline"
-        size="sm"
-        class="rounded-lg"
-        @click="openTrace(traceRunId ?? chat.activeRunId ?? latestRunId)"
-      >
-        <span v-if="chat.busy" class="size-1.5 animate-pulse rounded-full bg-blue-500" />
-        <ActivityIcon v-else />
-        追踪
-      </Button>
-    </template>
-  </PageHeader>
+  <PageHeader :title="isEmpty ? '新对话' : title" />
 
   <!-- 空状态 -->
   <div v-if="isEmpty" class="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6">
@@ -524,9 +495,6 @@ watch(
                 <span class="tabular-nums">{{ formatTokens(g.run.input_tokens + g.run.output_tokens) }} tokens</span>
                 <span>·</span>
                 <span class="tabular-nums">{{ formatCost(g.run.cost_cny) }}</span>
-                <button class="ml-1 font-medium text-foreground/80 underline-offset-4 hover:underline" @click="openTrace(g.run.id)">
-                  查看追踪
-                </button>
               </div>
             </div>
           </div>
@@ -566,6 +534,4 @@ watch(
       />
     </div>
   </template>
-
-  <TraceDrawer v-model:open="traceOpen" :run-id="traceRunId ?? chat.activeRunId ?? latestRunId" :live-run-id="chat.activeRunId" />
 </template>

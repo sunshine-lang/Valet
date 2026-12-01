@@ -3,7 +3,6 @@ import type { AgentConfig, ChatSession, Message, MessageFeedback, PendingConfirm
 
 export const directMode = import.meta.env.MODE === 'agui'
 export const directThread = (id: string) => id.startsWith('ag-')
-export const directRun = (id: string) => id.startsWith('agr-')
 const base = '/api/agent'
 export class AgentRequestError extends Error {
   readonly status: number
@@ -111,10 +110,6 @@ export function project(snap: Snapshot) {
 }
 
 export const loadThread = async (id: string) => project(await agentRequest<Snapshot>('/threads/' + id))
-export const loadTrace = async (id: string) => {
-  const data = project(await agentRequest<Snapshot>('/runs/' + id))
-  return { run: data.runs.find(r => r.id === id)!, steps: data.steps.filter(s => s.run_id === id) }
-}
 
 export function approval(reviews: Review[], runId: string, choices: string[]): PendingConfirmation | null {
   const actions = reviews.flatMap(r => r.actions)

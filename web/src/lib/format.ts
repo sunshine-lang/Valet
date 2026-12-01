@@ -9,15 +9,6 @@ export function formatElapsed(ms: number | null | undefined): string {
   return `${s}s`
 }
 
-export function formatDuration(ms: number | null | undefined): string {
-  if (ms == null) return '—'
-  if (ms < 1000) return `${ms} ms`
-  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`
-  const m = Math.floor(ms / 60_000)
-  const s = Math.round((ms % 60_000) / 1000)
-  return `${m} 分 ${s} 秒`
-}
-
 export function formatTokens(n: number | null | undefined): string {
   if (n == null) return '—'
   if (n < 1000) return String(n)
@@ -37,16 +28,6 @@ export function formatCost(cny: number | null | undefined): string {
   if (cny < 0.0001) return '<¥0.0001'
   if (cny < 1) return `¥${cny.toFixed(4)}`
   return `¥${cny.toFixed(2)}`
-}
-
-export function formatTime(iso: string | null | undefined): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  const now = new Date()
-  const sameDay = d.toDateString() === now.toDateString()
-  const time = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-  if (sameDay) return time
-  return `${d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })} ${time}`
 }
 
 export function prettyJson(value: unknown): string {
