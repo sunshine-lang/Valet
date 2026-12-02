@@ -4,6 +4,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import ContextMeter from '@/components/ContextMeter.vue'
+import FileName from '@/components/FileName.vue'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -77,18 +78,8 @@ const attachOpen = ref(false)
 const attachPage = ref<'files' | 'skills'>('files')
 const skillQuery = ref('')
 
-const skillTints = [
-  'bg-sky-100 text-sky-700',
-  'bg-emerald-100 text-emerald-700',
-  'bg-violet-100 text-violet-700',
-  'bg-amber-100 text-amber-800',
-  'bg-rose-100 text-rose-700',
-]
-
-function skillTint(name: string) {
-  let total = 0
-  for (const char of name) total += char.charCodeAt(0)
-  return skillTints[total % skillTints.length]
+function skillTint() {
+  return 'bg-muted text-foreground'
 }
 
 function skillInitial(skill: CatalogSkill) {
@@ -138,11 +129,11 @@ const contextParts = computed(() => {
     0,
   )
   return [
-    { key: 'system', label: '系统提示词', tokens: base.system, dot: 'bg-blue-500', bar: 'bg-blue-500' },
-    { key: 'tools', label: '工具及子智能体', tokens: base.tools, dot: 'bg-emerald-500', bar: 'bg-emerald-500' },
-    { key: 'messages', label: '对话消息', tokens: base.messages, dot: 'bg-orange-400', bar: 'bg-orange-400' },
-    { key: 'connectors', label: '连接器及MCP', tokens: base.connectors, dot: 'bg-violet-500', bar: 'bg-violet-500' },
-    { key: 'skills', label: '技能', tokens: base.skills + selected, dot: 'bg-pink-500', bar: 'bg-pink-500' },
+    { key: 'system', label: '系统提示词', tokens: base.system, dot: 'bg-foreground/80', bar: 'bg-foreground/80' },
+    { key: 'tools', label: '工具及子智能体', tokens: base.tools, dot: 'bg-foreground/55', bar: 'bg-foreground/55' },
+    { key: 'messages', label: '对话消息', tokens: base.messages, dot: 'bg-foreground/35', bar: 'bg-foreground/35' },
+    { key: 'connectors', label: '连接器及MCP', tokens: base.connectors, dot: 'bg-foreground/20', bar: 'bg-foreground/20' },
+    { key: 'skills', label: '技能', tokens: base.skills + selected, dot: 'bg-foreground', bar: 'bg-foreground' },
   ]
 })
 
@@ -402,15 +393,15 @@ defineExpose({ focus })
         type="button"
         :class="cn(
           'flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px]',
-          index === slashIndex ? 'bg-sky-100 text-sky-950 dark:bg-sky-950/70 dark:text-sky-100' : 'hover:bg-muted/70',
+          index === slashIndex ? 'bg-muted text-foreground' : 'hover:bg-muted/70',
         )"
         @mouseenter="slashIndex = index"
         @click="activateSkill(skill)"
       >
-        <HammerIcon class="size-4 shrink-0 text-sky-500" />
+        <HammerIcon class="size-4 shrink-0 text-muted-foreground" />
         <span class="shrink-0 font-medium">{{ skill.title }}</span>
         <span class="min-w-0 flex-1 truncate text-muted-foreground">{{ skill.description }}</span>
-        <PinIcon v-if="index === slashIndex" class="size-3.5 shrink-0 text-sky-700/70 dark:text-sky-200/70" />
+        <PinIcon v-if="index === slashIndex" class="size-3.5 shrink-0 text-muted-foreground" />
       </button>
     </div>
     <div v-if="pending.length" class="mb-2 flex flex-wrap gap-2">
@@ -420,7 +411,7 @@ defineExpose({ focus })
         class="flex max-w-full items-center gap-2 rounded-lg bg-muted py-1 pr-1 pl-1.5 text-[12px]"
       >
         <img v-if="item.preview" :src="item.preview" alt="" class="size-8 rounded-md object-cover" />
-        <span class="max-w-40 truncate">{{ item.file.name }}</span>
+        <FileName class="max-w-40" :name="item.file.name" />
         <button type="button" class="rounded-md p-1 text-muted-foreground hover:text-foreground" @click="removeFile(item.key)">
           <XIcon class="size-3.5" />
         </button>
@@ -430,15 +421,15 @@ defineExpose({ focus })
       <span
         v-for="skill in selectedSkills"
         :key="skill.name"
-        class="mt-0.5 inline-flex max-w-full shrink-0 items-center gap-1 rounded-full bg-sky-100 py-0.5 pr-1 pl-1.5 text-[13px] text-sky-900 dark:bg-sky-950/70 dark:text-sky-100"
+        class="mt-0.5 inline-flex max-w-full shrink-0 items-center gap-1 rounded-full bg-muted py-0.5 pr-1 pl-1.5 text-[13px] text-foreground"
       >
-        <HammerIcon class="size-4 shrink-0 text-sky-500" />
+        <HammerIcon class="size-4 shrink-0 text-muted-foreground" />
         <span class="truncate">{{ skill.title }}</span>
-        <button type="button" class="rounded-full p-0.5 hover:bg-sky-200/80 dark:hover:bg-sky-900" title="取消技能" @click="toggleSkill(skill)">
+        <button type="button" class="rounded-full p-0.5 hover:bg-background" title="取消技能" @click="toggleSkill(skill)">
           <XIcon class="size-3" />
         </button>
       </span>
-      <SparklesIcon v-if="hero && !selectedSkills.length" class="mt-1 size-4 shrink-0 text-violet-500/80" />
+      <SparklesIcon v-if="hero && !selectedSkills.length" class="mt-1 size-4 shrink-0 text-muted-foreground" />
       <div class="relative min-w-0 flex-1">
         <div
           v-if="ghostText"
@@ -492,12 +483,12 @@ defineExpose({ focus })
               type="button"
               :class="cn(
                 'flex h-11 w-full items-center gap-2.5 px-3 text-left text-[14px]',
-                attachPage === 'skills' ? 'bg-sky-100 text-sky-950 dark:bg-sky-950/70 dark:text-sky-100' : 'hover:bg-muted/70',
+                attachPage === 'skills' ? 'bg-muted text-foreground' : 'hover:bg-muted/70',
               )"
               @mouseenter="attachPage = 'skills'"
               @click="attachPage = 'skills'"
             >
-              <HammerIcon class="size-4 shrink-0 text-sky-500" />
+              <HammerIcon class="size-4 shrink-0 text-muted-foreground" />
               <span class="min-w-0 flex-1">技能</span>
               <ChevronRightIcon class="size-3.5 shrink-0 text-muted-foreground" />
             </button>
@@ -507,7 +498,7 @@ defineExpose({ focus })
             class="mb-1 ml-2 flex max-h-[28rem] w-80 flex-col overflow-hidden rounded-2xl border bg-popover text-popover-foreground shadow-lg"
           >
             <div class="border-b p-2">
-              <div class="flex items-center gap-2 rounded-lg bg-sky-50 px-2.5 dark:bg-sky-950/40">
+              <div class="flex items-center gap-2 rounded-lg bg-muted px-2.5">
                 <SearchIcon class="size-3.5 shrink-0 text-muted-foreground" />
                 <input
                   ref="skillSearch"
@@ -527,7 +518,7 @@ defineExpose({ focus })
                 class="flex w-full items-start gap-2.5 px-3 py-2 text-left hover:bg-muted/60"
                 @click="chooseSkill(skill)"
               >
-                <span :class="cn('flex size-7 shrink-0 items-center justify-center rounded-lg text-[13px] font-medium', skillTint(skill.name))">
+                <span :class="cn('flex size-7 shrink-0 items-center justify-center rounded-lg text-[13px] font-medium', skillTint())">
                   {{ skillInitial(skill) }}
                 </span>
                 <span class="min-w-0">

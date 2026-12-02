@@ -91,7 +91,7 @@ function toggle() {
         <span class="text-[28px] leading-none font-semibold tracking-tight tabular-nums">{{ percentLabel }}</span>
         <span class="text-[13px] text-muted-foreground">已使用 {{ formatContextAmount(used) }}/ {{ formatContextAmount(limit) }}</span>
       </div>
-      <div class="mt-3 flex h-2 overflow-hidden rounded-full bg-sky-100 dark:bg-sky-950/50">
+      <div class="mt-3 flex h-2 overflow-hidden rounded-full bg-muted">
         <div
           v-for="row in rows"
           :key="row.key"

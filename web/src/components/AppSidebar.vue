@@ -29,6 +29,7 @@ const router = useRouter()
 const sessions = useSessionsStore()
 const chat = useChatStore()
 const accountOpen = ref(false)
+const pendingDelete = ref<string | null>(null)
 const usageOpen = ref(false)
 const collapsed = ref(localStorage.getItem('valet-sidebar') === 'collapsed')
 const agentName = computed(() => sessions.agentName)
@@ -65,7 +66,12 @@ const budgetPct = computed(() =>
   Math.min(100, ((sessions.usage?.cost_cny ?? 0) / DAILY_BUDGET_CNY) * 100),
 )
 
+function askRemove(id: string) {
+  pendingDelete.value = pendingDelete.value === id ? null : id
+}
+
 async function removeSession(id: string) {
+  pendingDelete.value = null
   try {
     await sessions.remove(id)
     if (chat.sessionId === id) {
@@ -87,7 +93,7 @@ const itemClass = (active: boolean) =>
   cn(
     'flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-colors',
     active
-      ? 'bg-sidebar-accent font-medium text-foreground shadow-xs ring-1 ring-black/5 dark:ring-white/10'
+      ? 'bg-sidebar-accent font-medium text-foreground ring-1 ring-black/5 dark:ring-white/10'
       : 'text-foreground/75 hover:bg-sidebar-accent/70 hover:text-foreground',
   )
 </script>
@@ -141,32 +147,44 @@ const itemClass = (active: boolean) =>
     </div>
 
     <div :class="cn('mt-4 flex min-h-0 flex-1 flex-col', collapsed ? 'px-2' : 'px-3')">
-      <div v-if="!collapsed" class="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground">
+      <div v-if="!collapsed" class="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground">
         最近对话
       </div>
       <div class="min-h-0 flex-1 space-y-0.5 overflow-y-auto pb-2">
         <div
           v-for="s in sessions.sessions"
           :key="s.id"
-          class="group relative"
+          class="group"
         >
-          <RouterLink
-            :to="`/c/${s.id}`"
-            :title="s.title"
-            :class="cn(itemClass(route.params.id === s.id), collapsed ? 'justify-center px-0' : 'pr-8')"
+          <div class="relative">
+            <RouterLink
+              :to="`/c/${s.id}`"
+              :title="s.title"
+              :class="cn(itemClass(route.params.id === s.id), collapsed ? 'justify-center px-0' : 'pr-8')"
+            >
+              <span v-if="collapsed" class="text-[12px] font-medium">{{ s.title.trim().slice(0, 1) || '…' }}</span>
+              <MessageSquareIcon v-else class="size-3.5 shrink-0 opacity-60" />
+              <span v-if="!collapsed" class="truncate">{{ s.title }}</span>
+            </RouterLink>
+            <button
+              v-if="!collapsed"
+              class="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-md p-1 text-muted-foreground opacity-0 hover:bg-background hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+              title="删除对话"
+              @click.stop="askRemove(s.id)"
+            >
+              <Trash2Icon class="size-3.5" />
+            </button>
+          </div>
+          <div
+            v-if="!collapsed && pendingDelete === s.id"
+            class="mt-1 rounded-lg bg-muted px-2.5 py-2 text-[12px]"
           >
-            <span v-if="collapsed" class="text-[12px] font-medium">{{ s.title.trim().slice(0, 1) || '…' }}</span>
-            <MessageSquareIcon v-else class="size-3.5 shrink-0 opacity-60" />
-            <span v-if="!collapsed" class="truncate">{{ s.title }}</span>
-          </RouterLink>
-          <button
-            v-if="!collapsed"
-            class="absolute top-1/2 right-1.5 hidden -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-background hover:text-destructive group-hover:block"
-            title="删除对话"
-            @click.stop="removeSession(s.id)"
-          >
-            <Trash2Icon class="size-3.5" />
-          </button>
+            <p>删除「{{ s.title }}」？删除后无法恢复。</p>
+            <div class="mt-2 flex gap-2">
+              <button type="button" class="font-medium text-destructive" @click="removeSession(s.id)">删除</button>
+              <button type="button" class="text-muted-foreground" @click="pendingDelete = null">取消</button>
+            </div>
+          </div>
         </div>
         <p v-if="!sessions.sessions.length && !collapsed" class="px-2.5 py-2 text-xs text-muted-foreground">
           还没有对话
@@ -204,7 +222,7 @@ const itemClass = (active: boolean) =>
             <span>
               {{ formatTokens((sessions.usage?.input_tokens ?? 0) + (sessions.usage?.output_tokens ?? 0)) }} tokens
             </span>
-            <span>按 ¥{{ DAILY_BUDGET_CNY }} 计</span>
+            <span>估算上限 ¥{{ DAILY_BUDGET_CNY }}</span>
           </div>
           <RouterLink to="/settings/runs" class="inline-block font-medium text-foreground hover:underline" @click="accountOpen = false">
             查看运行记录
@@ -236,7 +254,7 @@ const itemClass = (active: boolean) =>
         :title="collapsed ? agentName : undefined"
         @click="toggleAccount"
       >
-        <span class="flex size-8 shrink-0 items-center justify-center rounded-full bg-sky-100 text-[13px] font-semibold text-sky-700">
+        <span class="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-[13px] font-semibold text-background">
           {{ agentInitial }}
         </span>
         <span v-if="!collapsed" class="min-w-0 flex-1">

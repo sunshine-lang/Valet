@@ -122,7 +122,7 @@ const itemClass = (active: boolean) =>
 
       <nav class="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-4">
         <div v-for="group in groups" :key="group.label">
-          <div class="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground">{{ group.label }}</div>
+          <div class="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground">{{ group.label }}</div>
           <button
             v-for="item in group.items"
             :key="item.id"

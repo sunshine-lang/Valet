@@ -427,7 +427,7 @@ function onceCellClass(date: Date, index: number, week: Date[]) {
     before && 'bg-[#d7ebff]',
     before && !prevBefore && 'rounded-l-md',
     before && !nextBefore && 'rounded-r-md',
-    selected && 'relative z-10 rounded-md bg-sky-500 font-medium text-white',
+    selected && 'relative z-10 rounded-md bg-foreground font-medium text-background',
   )
 }
 
@@ -565,7 +565,7 @@ onMounted(load)
     </template>
   </PageHeader>
 
-  <div class="min-h-0 flex-1 overflow-y-auto bg-sky-50/40 px-6 py-8 dark:bg-background">
+  <div class="min-h-0 flex-1 overflow-y-auto px-6 py-8">
     <div v-if="loading" class="py-24 text-center text-sm text-muted-foreground">加载中…</div>
     <template v-else-if="tasks.length">
       <div class="mx-auto grid max-w-5xl gap-3">
@@ -585,7 +585,7 @@ onMounted(load)
           <button
             v-if="task.last_session_id"
             type="button"
-            class="text-[13px] text-sky-700 hover:underline"
+            class="text-[13px] text-foreground hover:underline"
             @click="router.push(`/c/${task.last_session_id}`)"
           >
             查看对话
@@ -618,7 +618,7 @@ onMounted(load)
             v-for="item in templates"
             :key="item.name"
             type="button"
-            class="rounded-2xl border bg-background px-4 py-3 text-left hover:border-sky-200"
+            class="rounded-2xl border bg-background px-4 py-3 text-left hover:border-foreground/20"
             @click="openNew({ name: item.name, prompt: item.prompt, repeat: item.repeat, hour: item.hour, minute: item.minute, weekday: item.weekday ?? draft.weekday })"
           >
             <div class="flex items-center gap-2 text-[14px] font-medium">
@@ -644,9 +644,9 @@ onMounted(load)
         <input
           v-model="draft.name"
           placeholder="输入任务名称"
-          class="h-11 w-full rounded-lg border border-input bg-background px-3 text-[14px] outline-none focus:border-sky-400 focus:ring-1 focus:ring-sky-300"
+          class="h-11 w-full rounded-lg border border-input bg-background px-3 text-[14px] outline-none focus:border-foreground/30 focus:ring-1 focus:ring-ring/40"
         />
-        <div class="rounded-2xl border border-sky-100 px-3 py-3">
+        <div class="rounded-2xl border border-border px-3 py-3">
           <textarea
             v-model="draft.prompt"
             rows="5"
@@ -738,7 +738,7 @@ onMounted(load)
           v-for="item in repeats"
           :key="item.id"
           type="button"
-          :class="cn('flex w-full items-center px-3 py-2 text-left text-[14px]', (submenu === item.id || (!submenu && draft.repeat === item.id)) ? 'bg-sky-100' : 'hover:bg-muted/70')"
+          :class="cn('flex w-full items-center px-3 py-2 text-left text-[14px]', (submenu === item.id || (!submenu && draft.repeat === item.id)) ? 'bg-muted' : 'hover:bg-muted/70')"
           @mouseenter="previewRepeat(item.id)"
           @click="chooseRepeat(item.id)"
         >
@@ -751,11 +751,11 @@ onMounted(load)
           v-for="(label, index) in weekdays"
           :key="label"
           type="button"
-          :class="cn('flex w-full items-center px-3 py-2 text-left text-[14px]', draft.weekdays.includes(index) ? 'bg-sky-50' : 'hover:bg-muted/70')"
+          :class="cn('flex w-full items-center px-3 py-2 text-left text-[14px]', draft.weekdays.includes(index) ? 'bg-muted' : 'hover:bg-muted/70')"
           @click="toggleWeekday(index)"
         >
           <span class="flex-1">周{{ label }}</span>
-          <CheckIcon v-if="draft.weekdays.includes(index)" class="size-3.5 text-sky-600" />
+          <CheckIcon v-if="draft.weekdays.includes(index)" class="size-3.5 text-foreground" />
         </button>
       </div>
       <div v-else-if="submenu === 'monthly'" ref="monthDayList" class="time-scroll ml-1 h-64 w-32 overflow-y-auto rounded-xl border bg-popover py-1 shadow-lg" @wheel.stop>
@@ -764,12 +764,12 @@ onMounted(load)
           :key="day"
           type="button"
           :data-selected="draft.monthDay === day || undefined"
-          :class="cn('flex w-[calc(100%-8px)] items-center rounded-lg px-3 py-2 text-left text-[14px]', draft.monthDay === day ? 'bg-sky-100' : 'hover:bg-muted/70')"
+          :class="cn('flex w-[calc(100%-8px)] items-center rounded-lg px-3 py-2 text-left text-[14px]', draft.monthDay === day ? 'bg-muted' : 'hover:bg-muted/70')"
           style="margin: 0 4px"
           @click="draft.monthDay = day"
         >
           <span class="flex-1">{{ day }}日</span>
-          <CheckIcon v-if="draft.monthDay === day" class="size-3.5 text-sky-600" />
+          <CheckIcon v-if="draft.monthDay === day" class="size-3.5 text-foreground" />
         </button>
       </div>
       <div v-else-if="submenu === 'yearly'" class="ml-1 flex h-64 overflow-hidden rounded-xl border bg-popover shadow-lg">
@@ -779,7 +779,7 @@ onMounted(load)
             :key="label"
             type="button"
             :data-selected="draft.month === index + 1 || undefined"
-            :class="cn('mx-1 flex h-9 w-[calc(100%-8px)] items-center rounded-lg px-3 text-[14px]', draft.month === index + 1 ? 'bg-sky-100' : 'hover:bg-muted/70')"
+            :class="cn('mx-1 flex h-9 w-[calc(100%-8px)] items-center rounded-lg px-3 text-[14px]', draft.month === index + 1 ? 'bg-muted' : 'hover:bg-muted/70')"
             @click="draft.month = index + 1"
           >
             {{ label }}
@@ -791,7 +791,7 @@ onMounted(load)
             :key="day"
             type="button"
             :data-selected="draft.monthDay === day || undefined"
-            :class="cn('mx-1 flex h-9 w-[calc(100%-8px)] items-center justify-center rounded-lg text-[14px] tabular-nums', draft.monthDay === day ? 'bg-sky-100' : 'hover:bg-muted/70')"
+            :class="cn('mx-1 flex h-9 w-[calc(100%-8px)] items-center justify-center rounded-lg text-[14px] tabular-nums', draft.monthDay === day ? 'bg-muted' : 'hover:bg-muted/70')"
             @click="draft.monthDay = day"
           >
             {{ String(day).padStart(2, '0') }}
@@ -811,7 +811,7 @@ onMounted(load)
         :key="hour"
         type="button"
         :data-selected="draft.intervalHours === hour || undefined"
-        :class="cn('mx-1 flex h-9 w-[calc(100%-8px)] items-center rounded-lg px-3 text-[14px]', draft.intervalHours === hour ? 'bg-sky-100' : 'hover:bg-muted/70')"
+        :class="cn('mx-1 flex h-9 w-[calc(100%-8px)] items-center rounded-lg px-3 text-[14px]', draft.intervalHours === hour ? 'bg-muted' : 'hover:bg-muted/70')"
         @click="draft.intervalHours = hour"
       >
         {{ hour }} 小时
@@ -852,18 +852,18 @@ onMounted(load)
         </div>
         <div class="flex h-[300px] min-w-0 flex-1 border-l">
           <div ref="hourList" class="time-scroll h-full min-w-0 flex-1 overflow-y-auto py-1" @wheel.stop>
-            <button v-for="hour in 24" :key="hour" type="button" :data-selected="draft.hour === hour - 1 || undefined" :class="cn('mx-1 flex h-9 items-center justify-center rounded-lg text-[14px] tabular-nums', draft.hour === hour - 1 ? 'bg-sky-100 text-sky-950' : 'hover:bg-muted/70')" style="width: calc(100% - 8px)" @click="draft.hour = hour - 1">{{ String(hour - 1).padStart(2, '0') }}</button>
+            <button v-for="hour in 24" :key="hour" type="button" :data-selected="draft.hour === hour - 1 || undefined" :class="cn('mx-1 flex h-9 items-center justify-center rounded-lg text-[14px] tabular-nums', draft.hour === hour - 1 ? 'bg-muted text-foreground' : 'hover:bg-muted/70')" style="width: calc(100% - 8px)" @click="draft.hour = hour - 1">{{ String(hour - 1).padStart(2, '0') }}</button>
           </div>
           <div ref="minuteList" class="time-scroll h-full min-w-0 flex-1 overflow-y-auto border-l py-1" @wheel.stop>
-            <button v-for="minute in 60" :key="minute" type="button" :data-selected="draft.minute === minute - 1 || undefined" :class="cn('mx-1 flex h-9 items-center justify-center rounded-lg text-[14px] tabular-nums', draft.minute === minute - 1 ? 'bg-sky-100 text-sky-950' : 'hover:bg-muted/70')" style="width: calc(100% - 8px)" @click="draft.minute = minute - 1">{{ String(minute - 1).padStart(2, '0') }}</button>
+            <button v-for="minute in 60" :key="minute" type="button" :data-selected="draft.minute === minute - 1 || undefined" :class="cn('mx-1 flex h-9 items-center justify-center rounded-lg text-[14px] tabular-nums', draft.minute === minute - 1 ? 'bg-muted text-foreground' : 'hover:bg-muted/70')" style="width: calc(100% - 8px)" @click="draft.minute = minute - 1">{{ String(minute - 1).padStart(2, '0') }}</button>
           </div>
           <div ref="secondList" class="time-scroll h-full min-w-0 flex-1 overflow-y-auto border-l py-1" @wheel.stop>
-            <button v-for="second in 60" :key="second" type="button" :data-selected="draft.second === second - 1 || undefined" :class="cn('mx-1 flex h-9 items-center justify-center rounded-lg text-[14px] tabular-nums', draft.second === second - 1 ? 'bg-sky-100 text-sky-950' : 'hover:bg-muted/70')" style="width: calc(100% - 8px)" @click="draft.second = second - 1">{{ String(second - 1).padStart(2, '0') }}</button>
+            <button v-for="second in 60" :key="second" type="button" :data-selected="draft.second === second - 1 || undefined" :class="cn('mx-1 flex h-9 items-center justify-center rounded-lg text-[14px] tabular-nums', draft.second === second - 1 ? 'bg-muted text-foreground' : 'hover:bg-muted/70')" style="width: calc(100% - 8px)" @click="draft.second = second - 1">{{ String(second - 1).padStart(2, '0') }}</button>
           </div>
         </div>
       </div>
       <div class="flex justify-end px-3 pt-1 pb-3">
-        <button type="button" class="rounded-lg bg-sky-500 px-5 py-1.5 text-[14px] text-white hover:bg-sky-600" @click="timeOpen = false">确认</button>
+        <button type="button" class="rounded-lg bg-foreground px-5 py-1.5 text-[14px] text-background hover:bg-foreground/90" @click="timeOpen = false">确认</button>
       </div>
     </div>
     <div
@@ -882,7 +882,7 @@ onMounted(load)
           :key="hour"
           type="button"
           :data-selected="draft.hour === hour - 1 || undefined"
-          :class="cn('flex h-9 items-center justify-center rounded-lg text-[14px] tabular-nums', draft.hour === hour - 1 ? 'bg-sky-100 text-sky-950' : 'hover:bg-muted/70')"
+          :class="cn('flex h-9 items-center justify-center rounded-lg text-[14px] tabular-nums', draft.hour === hour - 1 ? 'bg-muted text-foreground' : 'hover:bg-muted/70')"
           style="width: calc(100% - 8px); margin: 0 4px"
           @click="draft.hour = hour - 1"
         >
@@ -900,7 +900,7 @@ onMounted(load)
           :key="minute"
           type="button"
           :data-selected="draft.minute === minute - 1 || undefined"
-          :class="cn('flex h-9 items-center justify-center rounded-lg text-[14px] tabular-nums', draft.minute === minute - 1 ? 'bg-sky-100 text-sky-950' : 'hover:bg-muted/70')"
+          :class="cn('flex h-9 items-center justify-center rounded-lg text-[14px] tabular-nums', draft.minute === minute - 1 ? 'bg-muted text-foreground' : 'hover:bg-muted/70')"
           style="width: calc(100% - 8px); margin: 0 4px"
           @click="draft.minute = minute - 1"
         >
@@ -914,7 +914,7 @@ onMounted(load)
       :style="{ top: `${validBox.top}px`, left: `${validBox.left}px`, width: `${validBox.width}px` }"
     >
       <div class="mb-2 flex justify-end">
-        <button type="button" class="text-[13px] text-sky-700" @click="draft.validFrom = null; draft.validUntil = null; validOpen = false">长期有效</button>
+        <button type="button" class="text-[13px] text-foreground" @click="draft.validFrom = null; draft.validUntil = null; validOpen = false">长期有效</button>
       </div>
       <RangeCalendarRoot
         v-model="rangeValue"
