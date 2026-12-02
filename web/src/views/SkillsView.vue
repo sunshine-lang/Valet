@@ -14,7 +14,7 @@ type Tab = 'market' | 'builtin' | 'installed'
 
 const route = useRoute()
 const skills = ref<SkillInfo[]>([])
-const tab = ref<Tab>('market')
+const tab = ref<Tab>('builtin')
 const query = ref('')
 const selected = ref<SkillDetail | null>(null)
 const loading = ref(true)
@@ -224,9 +224,22 @@ onMounted(load)
   <div class="flex min-h-0 flex-1">
     <div class="min-w-0 flex-1 overflow-y-auto px-6 py-4">
       <p v-if="loading" class="py-12 text-center text-sm text-muted-foreground">加载中…</p>
-      <p v-else-if="!visible.length" class="py-12 text-center text-sm text-muted-foreground">
-        {{ query ? '没有匹配的技能' : '这一类里还没有技能' }}
-      </p>
+      <div v-else-if="!visible.length" class="mx-auto max-w-md py-12 text-center text-sm text-muted-foreground">
+        <p v-if="query">没有匹配的技能</p>
+        <template v-else-if="tab === 'market'">
+          <p>市场还没有可安装的技能。</p>
+          <button type="button" class="mt-3 font-medium text-foreground underline-offset-4 hover:underline" @click="tab = 'builtin'">
+            查看内置技能
+          </button>
+        </template>
+        <template v-else-if="tab === 'installed'">
+          <p>还没有安装额外技能。内置技能可以直接在对话里使用。</p>
+          <button type="button" class="mt-3 font-medium text-foreground underline-offset-4 hover:underline" @click="tab = 'builtin'">
+            查看内置技能
+          </button>
+        </template>
+        <p v-else>还没有内置技能。可以用右上角的添加按钮上传 ZIP。</p>
+      </div>
       <div v-else class="mx-auto flex max-w-3xl flex-col gap-2">
         <button
           v-for="skill in visible"

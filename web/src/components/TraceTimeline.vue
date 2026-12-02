@@ -21,7 +21,7 @@ const expanded = ref<Set<string>>(new Set())
 
 const TYPE_META = {
   llm_call: { label: '模型调用', icon: SparklesIcon, bar: 'bg-violet-500/70' },
-  tool_call: { label: '工具调用', icon: WrenchIcon, bar: 'bg-sky-500/70' },
+  tool_call: { label: '工具调用', icon: WrenchIcon, bar: 'bg-foreground/50' },
   guardrail: { label: '护栏', icon: ShieldIcon, bar: 'bg-amber-500/70' },
 } as const
 

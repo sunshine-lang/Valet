@@ -12,6 +12,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AgentOrb from '@/components/AgentOrb.vue'
 import Composer from '@/components/Composer.vue'
+import FileName from '@/components/FileName.vue'
 import ConfirmationCard from '@/components/ConfirmationCard.vue'
 import MarkdownText from '@/components/MarkdownText.vue'
 import MessageActions from '@/components/MessageActions.vue'
@@ -311,7 +312,7 @@ watch(
         class="rounded-lg"
         @click="openTrace(traceRunId ?? chat.activeRunId ?? latestRunId)"
       >
-        <span v-if="chat.busy" class="size-1.5 animate-pulse rounded-full bg-blue-500" />
+        <span v-if="chat.busy" class="size-1.5 animate-pulse rounded-full bg-foreground" />
         <ActivityIcon v-else />
         追踪
       </Button>
@@ -320,12 +321,12 @@ watch(
 
   <!-- 空状态 -->
   <div v-if="isEmpty" class="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6">
-    <div class="flex w-full flex-1 flex-col items-center justify-center py-12">
-      <AgentOrb />
-      <h2 class="mt-7 text-2xl font-semibold tracking-tight">想让 {{ agentName }} 做什么？</h2>
-      <p class="mt-2 text-sm text-muted-foreground">通用智能体调试台：跑通主循环、工具调用和全链路追踪。</p>
-      <div class="mt-8 w-full max-w-2xl">
-        <ModelSetupNotice v-if="sessions.llmConfigured === false" class="mb-4" />
+    <div class="flex w-full max-w-[40em] flex-1 flex-col items-center justify-center py-12">
+      <h2 class="text-balance text-center text-2xl font-semibold tracking-tight">想让 {{ agentName }} 做什么？</h2>
+      <Button v-if="sessions.llmConfigured === false" class="mt-6 rounded-lg" as-child>
+        <RouterLink to="/settings/model">去配置模型</RouterLink>
+      </Button>
+      <div v-else-if="modelReady" class="mt-8 w-full">
         <Composer
           ref="composer"
           v-model="input"
@@ -346,7 +347,7 @@ watch(
           @submit="submit"
         />
       </div>
-      <div v-if="modelReady" class="mt-4 flex max-w-2xl flex-wrap justify-center gap-2">
+      <div v-if="modelReady" class="mt-4 flex flex-wrap justify-center gap-2">
         <button
           v-for="p in PROBES"
           :key="p.label"
@@ -365,7 +366,7 @@ watch(
   <!-- 对话 -->
   <template v-else>
     <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto" @scroll="onScroll">
-      <div class="mx-auto max-w-3xl space-y-8 px-6 py-8">
+      <div class="mx-auto max-w-[40em] space-y-8 px-6 py-8">
         <p v-if="chat.loading" class="text-center text-sm text-muted-foreground">加载中…</p>
 
         <section v-for="g in groups" :key="g.key" class="space-y-4">
@@ -381,7 +382,7 @@ watch(
                     :href="file.url"
                     class="inline-flex max-w-full items-center rounded-lg bg-background px-2 py-1 text-xs"
                   >
-                    <span class="truncate">{{ file.name }}</span>
+                    <FileName :name="file.name" />
                   </a>
                 </template>
               </div>
@@ -401,7 +402,7 @@ watch(
 
           <div class="space-y-4">
             <div class="flex items-center gap-2.5">
-              <AgentOrb size="sm" :active="isLive(g)" />
+              <AgentOrb size="sm" :active="isLive(g)" :letter="agentName.slice(0, 1)" />
               <span class="text-[15px] font-semibold tracking-tight">{{ agentName }}</span>
             </div>
             <div class="min-w-0 space-y-2.5">
@@ -465,12 +466,20 @@ watch(
                 @decide="chat.confirm"
               />
 
-              <p
+              <div
                 v-if="g.run?.status === 'failed' && g.run.error"
-                class="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                class="flex flex-wrap items-center gap-3 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive"
               >
-                {{ g.run.error }}
-              </p>
+                <p class="min-w-0 flex-1">{{ g.run.error }}</p>
+                <button
+                  v-if="g.user.content"
+                  type="button"
+                  class="font-medium text-foreground underline-offset-4 hover:underline"
+                  @click="submit(g.user.content)"
+                >
+                  重试
+                </button>
+              </div>
 
               <div v-if="g.run && !isLive(g)" class="flex flex-wrap items-center gap-2 pt-1 text-[11.5px] text-muted-foreground">
                 <StatusBadge v-if="g.run.status !== 'completed' || g.run.stop_reason !== 'final_answer'" :status="g.run.status" />
@@ -490,7 +499,7 @@ watch(
       </div>
     </div>
 
-    <div class="mx-auto w-full max-w-3xl px-6 pb-5">
+    <div class="mx-auto w-full max-w-[40em] px-6 pb-5">
       <ModelSetupNotice v-if="sessions.llmConfigured === false" class="mb-4" />
       <div v-if="outputs.length" class="mb-2 flex flex-wrap gap-2">
         <a
@@ -499,7 +508,7 @@ watch(
           :href="`/api/sessions/${sessionId}/files/content?path=${encodeURIComponent(file.path)}`"
           class="inline-flex max-w-full items-center rounded-lg bg-muted px-2.5 py-1 text-xs"
         >
-          <span class="truncate">{{ file.name }}</span>
+          <FileName :name="file.name" />
         </a>
       </div>
       <Composer
