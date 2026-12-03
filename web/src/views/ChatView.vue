@@ -343,6 +343,17 @@ function skillTitle(name: string) {
   return catalogSkills.value.find((skill) => skill.name === name)?.title ?? name
 }
 
+async function setWorkspace(path: string) {
+  chat.workspace = path
+  const id = sessionId.value ?? chat.sessionId
+  if (!id || !directThread(id)) return
+  try {
+    await api.setWorkspace(id, path)
+  } catch {
+    /* 下一条消息仍会带上这个目录 */
+  }
+}
+
 async function submit(text: string, files: File[] = [], skills: string[] = [], mentions: string[] = []) {
   if (!modelReady.value) return
   stickToBottom.value = true
@@ -410,10 +421,12 @@ watch(
           :allow-images="agentConfig?.image_input === true"
           :skills="catalogSkills"
           :thread-id="sessionId ?? chat.sessionId ?? ''"
+          :workspace-path="chat.workspace"
           :workspace="workspaceFiles"
           :context="contextEstimate"
           :permission="chat.permissionMode"
           :preview-text="previewPrompt"
+          @update:workspace="setWorkspace"
           @update:permission="chat.permissionMode = $event"
           @update:model="patchConfig({ model: $event })"
           @update:effort="patchConfig({ thinking_effort: $event as AgentConfig['thinking_effort'] })"
@@ -604,9 +617,11 @@ watch(
         :allow-images="agentConfig?.image_input === true"
         :skills="catalogSkills"
         :thread-id="sessionId ?? chat.sessionId ?? ''"
+        :workspace-path="chat.workspace"
         :workspace="workspaceFiles"
         :context="contextEstimate"
         :permission="chat.permissionMode"
+        @update:workspace="setWorkspace"
         @update:permission="chat.permissionMode = $event"
         @update:model="patchConfig({ model: $event })"
         @update:effort="patchConfig({ thinking_effort: $event as AgentConfig['thinking_effort'] })"

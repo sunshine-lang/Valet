@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowUpIcon, CheckIcon, ChevronRightIcon, FileTextIcon, HammerIcon, HandIcon, PaperclipIcon, PinIcon, PlusIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SparklesIcon, SquareIcon, TriangleAlertIcon, UploadIcon, XIcon } from '@lucide/vue'
+import { ArrowUpIcon, CheckIcon, ChevronRightIcon, FileTextIcon, FolderIcon, HammerIcon, HandIcon, PaperclipIcon, PinIcon, PlusIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SparklesIcon, SquareIcon, TriangleAlertIcon, UploadIcon, XIcon } from '@lucide/vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { directMode } from '@/lib/agui'
 import { api } from '@/lib/api'
 import { applyMention, mentionQuery as mentionToken } from '@/lib/mentions'
-import type { MentionFile, WorkspaceFile } from '@/lib/types'
+import type { MentionFile, WorkspaceFile, WorkspaceListing } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 interface CatalogSkill {
@@ -30,6 +30,7 @@ const props = withDefaults(
     allowImages?: boolean
     previewText?: string
     threadId?: string
+    workspacePath?: string
     workspace?: WorkspaceFile[]
     skills?: CatalogSkill[]
     context?: {
@@ -53,6 +54,7 @@ const props = withDefaults(
     allowImages: false,
     previewText: '',
     threadId: '',
+    workspacePath: '',
     workspace: () => [],
     skills: () => [],
     context: () => ({ limit: 131_072, system: 0, tools: 0, messages: 0, connectors: 0, skills: 0 }),
@@ -64,6 +66,7 @@ const emit = defineEmits<{
   'update:model': [model: string]
   'update:effort': [effort: string]
   'update:permission': [mode: 'ask' | 'assist' | 'full']
+  'update:workspace': [path: string]
 }>()
 
 const MAX_FILES = 4
@@ -122,22 +125,41 @@ const permissions = [
   {
     id: 'ask' as const,
     label: '请求批准',
-    detail: '编辑外部文件和使用互联网时始终询问',
+    detail: '只在所选目录内工作。联网和保存会询问你',
     icon: HandIcon,
   },
   {
     id: 'assist' as const,
     label: '帮我批准',
-    detail: '仅对检测到的风险操作请求批准',
+    detail: '只在所选目录内工作。风险操作才询问你',
     icon: ShieldCheckIcon,
   },
   {
     id: 'full' as const,
     label: '完全访问权限',
-    detail: '可不受限制地访问互联网和项目外的文件',
+    detail: '只在所选目录内读写。到不了这个目录外面',
     icon: TriangleAlertIcon,
   },
 ]
+const folderOpen = ref(false)
+const folderListing = ref<WorkspaceListing | null>(null)
+const folderLoading = ref(false)
+const knownFolderName = ref('')
+const folderLabel = computed(() => knownFolderName.value || props.workspacePath.split('/').filter(Boolean).at(-1) || '工作区')
+
+watch(
+  () => props.workspacePath,
+  async (path) => {
+    if (!directMode) return
+    try {
+      const listing = await api.directories(path)
+      if (path === props.workspacePath) knownFolderName.value = listing.name
+    } catch {
+      knownFolderName.value = ''
+    }
+  },
+  { immediate: true },
+)
 const permissionLabel = computed(() => permissions.find((item) => item.id === props.permission)?.label ?? '帮我批准')
 const permissionIcon = computed(() => permissions.find((item) => item.id === props.permission)?.icon ?? ShieldCheckIcon)
 
@@ -164,6 +186,31 @@ const modelLabel = computed(
   () => modelOptions.value.find((item) => item.id === props.model)?.label || props.model || '选择模型',
 )
 const effortLabel = computed(() => efforts.find((item) => item.id === props.effort)?.label ?? '高')
+
+async function showFolder(path: string) {
+  folderLoading.value = true
+  try {
+    folderListing.value = await api.directories(path)
+  } catch {
+    folderListing.value = null
+    toast.error('打不开这个目录')
+  } finally {
+    folderLoading.value = false
+  }
+}
+
+async function toggleFolder() {
+  folderOpen.value = !folderOpen.value
+  permissionOpen.value = false
+  attachOpen.value = false
+  menuOpen.value = false
+  if (folderOpen.value) await showFolder(props.workspacePath)
+}
+
+function useFolder(path: string) {
+  emit('update:workspace', path)
+  folderOpen.value = false
+}
 
 function toggleMenu() {
   menuOpen.value = !menuOpen.value
@@ -298,7 +345,7 @@ async function loadMentions(query: string) {
   const request = ++mentionRequest
   mentionLoading.value = true
   try {
-    const response = await api.workspaceFiles(query, props.threadId)
+    const response = await api.workspaceFiles(query, props.threadId, props.workspacePath)
     if (request === mentionRequest) mentionFiles.value = response.files
   } catch {
     if (request === mentionRequest) mentionFiles.value = []
@@ -713,6 +760,53 @@ defineExpose({ focus })
           </div>
         </div>
       </div>
+      <div v-if="directMode" class="relative">
+        <button
+          type="button"
+          class="inline-flex h-8 max-w-36 items-center gap-1.5 rounded-full px-2 text-[13px] text-muted-foreground hover:bg-muted disabled:opacity-50"
+          :disabled="disabled"
+          :title="folderListing?.path || props.workspacePath || '工作目录'"
+          @click="toggleFolder"
+        >
+          <FolderIcon class="size-3.5 shrink-0" />
+          <span class="truncate">{{ folderLabel }}</span>
+        </button>
+        <div v-if="folderOpen" class="fixed inset-0 z-10" @click="folderOpen = false" />
+        <div v-if="folderOpen" class="absolute bottom-full left-0 z-20 mb-2 max-h-72 w-64 overflow-y-auto rounded-xl border bg-popover py-1 text-popover-foreground shadow-lg">
+          <div class="px-3 py-2 text-[12px] text-muted-foreground">
+            工作目录 · {{ folderListing?.name || folderLabel }}
+          </div>
+          <button
+            type="button"
+            class="flex h-9 w-full items-center gap-2 px-3 text-left text-[13px] hover:bg-muted/70"
+            @click="useFolder(folderListing ? folderListing.path : props.workspacePath)"
+          >
+            <CheckIcon class="size-3.5 shrink-0" />
+            使用这个目录
+          </button>
+          <button
+            v-if="folderListing?.parent !== null && folderListing"
+            type="button"
+            class="flex h-9 w-full items-center px-3 text-left text-[13px] text-muted-foreground hover:bg-muted/70"
+            @click="showFolder(folderListing.parent || '')"
+          >
+            上一级
+          </button>
+          <p v-if="folderLoading" class="px-3 py-2 text-[13px] text-muted-foreground">加载中…</p>
+          <p v-else-if="folderListing && !folderListing.directories.length" class="px-3 py-2 text-[13px] text-muted-foreground">没有子目录</p>
+          <button
+            v-for="dir in folderListing?.directories ?? []"
+            :key="dir.path"
+            type="button"
+            class="flex h-9 w-full items-center gap-2 px-3 text-left text-[13px] hover:bg-muted/70"
+            @click="showFolder(dir.path)"
+          >
+            <FolderIcon class="size-3.5 shrink-0 text-muted-foreground" />
+            <span class="truncate">{{ dir.name }}</span>
+            <ChevronRightIcon class="ml-auto size-3.5 shrink-0 text-muted-foreground" />
+          </button>
+        </div>
+      </div>
       <div class="relative">
         <button
           type="button"
@@ -721,7 +815,7 @@ defineExpose({ focus })
             props.permission === 'full' ? 'text-orange-600' : 'text-muted-foreground',
           )"
           :disabled="disabled"
-          @click="permissionOpen = !permissionOpen; attachOpen = false; menuOpen = false"
+          @click="permissionOpen = !permissionOpen; attachOpen = false; menuOpen = false; folderOpen = false"
         >
           <component :is="permissionIcon" class="size-3.5" />
           {{ permissionLabel }}

@@ -585,6 +585,97 @@ class LabTests(unittest.TestCase):
             hashlib.sha256("虚拟文件".encode()).hexdigest(),
         )
 
+    def test_selected_directory_limits_project_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "outside.txt").write_text("外面\n", encoding="utf-8")
+            inside = root / "inside"
+            inside.mkdir()
+            (inside / "note.txt").write_text("里面\n", encoding="utf-8")
+            (inside / "src").mkdir()
+            model = ScriptedModel(responses=[AIMessage(content="好")])
+            with (
+                TestClient(build_app(model)) as client,
+                patch.dict(os.environ, {"LAB_WORKSPACE": folder}),
+            ):
+                top = client.get("/api/agent/directories").json()
+                self.assertEqual(top["path"], "")
+                self.assertEqual(top["parent"], None)
+                self.assertIn("inside", [item["name"] for item in top["directories"]])
+                child = client.get(
+                    "/api/agent/directories", params={"path": "inside"}
+                ).json()
+                self.assertEqual(child["name"], "inside")
+                self.assertEqual(child["parent"], "")
+                self.assertIn("src", [item["name"] for item in child["directories"]])
+                self.assertEqual(
+                    client.get(
+                        "/api/agent/directories", params={"path": ".."}
+                    ).status_code,
+                    422,
+                )
+                named = client.get(
+                    "/api/agent/workspace", params={"q": "note", "root": "inside"}
+                ).json()
+                self.assertEqual([item["path"] for item in named["files"]], ["note.txt"])
+                hidden = client.get(
+                    "/api/agent/workspace", params={"q": "outside", "root": "inside"}
+                ).json()
+                self.assertEqual(hidden["files"], [])
+                thread = client.post("/api/agent/threads").json()
+                saved = client.put(
+                    f"/api/agent/threads/{thread['id']}/workspace",
+                    json={"path": "inside"},
+                )
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(
+                    client.get(f"/api/agent/threads/{thread['id']}").json()["session"][
+                        "workspace"
+                    ],
+                    "inside",
+                )
+                ceiling = client.get(
+                    "/api/agent/workspace",
+                    params={"q": "outside", "thread": thread["id"], "root": ""},
+                ).json()
+                self.assertEqual(
+                    [item["path"] for item in ceiling["files"]], ["outside.txt"]
+                )
+                rejected = client.post(
+                    "/api/agent",
+                    json={
+                        "threadId": thread["id"],
+                        "runId": "outside",
+                        "messages": [{"id": "u", "role": "user", "content": "看外面"}],
+                        "tools": [],
+                        "context": [],
+                        "state": {},
+                        "forwardedProps": {
+                            "workspace": "inside",
+                            "files": ["../outside.txt"],
+                        },
+                    },
+                )
+                self.assertEqual(rejected.status_code, 422)
+                self.events(
+                    client,
+                    thread["id"],
+                    [{"id": "u2", "role": "user", "content": "看里面"}],
+                    forwardedProps={"workspace": "inside", "files": ["note.txt"]},
+                )
+                snap = client.get(f"/api/agent/threads/{thread['id']}").json()
+        turn = snap["turns"][-1]
+        self.assertEqual(turn["config_snapshot"]["workspace"], "inside")
+        self.assertEqual(turn["model_calls"][0]["workspace"], "inside")
+        self.assertEqual(
+            turn["model_calls"][0]["loaded_files"][0]["sha256"],
+            hashlib.sha256("里面\n".encode()).hexdigest(),
+        )
+        self.assertEqual(
+            next(m["content"] for m in snap["messages"] if m["id"] == "u2"),
+            "看里面",
+        )
+
     def test_chat_and_readonly_tool(self):
         model = ScriptedModel(
             responses=[

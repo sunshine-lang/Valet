@@ -25,13 +25,23 @@ from fastapi.responses import StreamingResponse
 from langchain.tools import ToolRuntime, tool
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
-from pydantic import Field
+from pydantic import BaseModel, Field
 
-from mentions import list_mentionable, resolve_mentions, workspace_root
+from mentions import (
+    list_mentionable,
+    resolve_mentions,
+    resolve_workspace,
+    workspace_listing,
+    workspace_root,
+)
 from network_tools import NETWORK_TOOLS
 from runtime_policy import CallEvidence, RuntimeSettings, TurnDate, TurnPolicy
 
 load_dotenv()
+
+
+class WorkspaceChoice(BaseModel):
+    path: str = ""
 
 
 def now():
@@ -196,7 +206,7 @@ def build_app(model, database=":memory:"):
           CREATE TABLE IF NOT EXISTS runtime_keys(provider TEXT, base TEXT, secret TEXT, PRIMARY KEY(provider,base));
           CREATE TABLE IF NOT EXISTS turn_policy(turn TEXT PRIMARY KEY, config TEXT NOT NULL, skills TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS model_calls(attempt TEXT, call TEXT, data TEXT, PRIMARY KEY(attempt,call));
-          CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, title TEXT, created_at TEXT, updated_at TEXT);
+          CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, title TEXT, created_at TEXT, updated_at TEXT, workspace TEXT NOT NULL DEFAULT '');
           CREATE TABLE IF NOT EXISTS turns(id TEXT PRIMARY KEY, thread TEXT, user_id TEXT, text TEXT,
             started_at TEXT, ended_at TEXT, status TEXT, error TEXT, UNIQUE(thread,user_id));
           CREATE INDEX IF NOT EXISTS turns_thread ON turns(thread,started_at);
@@ -205,6 +215,11 @@ def build_app(model, database=":memory:"):
             PRIMARY KEY(thread, call_id));
           CREATE TABLE IF NOT EXISTS feedback(thread TEXT, message TEXT, value TEXT, PRIMARY KEY(thread,message));
         """)
+        columns = {row[1] for row in db.execute("PRAGMA table_info(threads)")}
+        if "workspace" not in columns:
+            db.execute(
+                "ALTER TABLE threads ADD COLUMN workspace TEXT NOT NULL DEFAULT ''"
+            )
 
         @tool
         async def save_note(
@@ -242,10 +257,10 @@ def build_app(model, database=":memory:"):
                 app.state.settings, app.state.catalog = settings, catalog
                 app.state.graph, app.state.db = graph, db
 
-                def turn_bridge(cfg, skills, evidence, calendar, files=()):
+                def turn_bridge(cfg, skills, evidence, calendar, files=(), workspace=""):
                     selected_model = settings.make_model(cfg)
                     enabled = cfg.enabled_tools if cfg.tool_calling else []
-                    policy = TurnPolicy(enabled, skills, calendar, files)
+                    policy = TurnPolicy(enabled, skills, calendar, files, workspace)
                     custom = [t for t in custom_tools if t.name in enabled]
                     approval = (
                         {"save_note": {"allowed_decisions": ["approve", "reject"]}}
@@ -425,7 +440,8 @@ def build_app(model, database=":memory:"):
         db = app.state.db
         async with transaction(db):
             db.execute(
-                "INSERT INTO threads VALUES(?,?,?,?)", (thread, "新对话", stamp, stamp)
+                "INSERT INTO threads(id, title, created_at, updated_at) VALUES(?,?,?,?)",
+                (thread, "新对话", stamp, stamp),
             )
         return dict(
             db.execute("SELECT * FROM threads WHERE id=?", (thread,)).fetchone()
@@ -475,17 +491,45 @@ def build_app(model, database=":memory:"):
             },
         }
 
+    @app.get("/api/agent/directories")
+    async def directories(path: str = ""):
+        ceiling = workspace_root()
+        return workspace_listing(resolve_workspace(path, ceiling), ceiling)
+
+    @app.put("/api/agent/threads/{thread}/workspace")
+    async def choose_workspace(thread: str, body: WorkspaceChoice):
+        relative = body.path
+        resolve_workspace(relative, workspace_root())
+        db = app.state.db
+        if not db.execute("SELECT id FROM threads WHERE id=?", (thread,)).fetchone():
+            raise HTTPException(404, "会话不存在")
+        async with transaction(db):
+            db.execute(
+                "UPDATE threads SET workspace=?, updated_at=? WHERE id=?",
+                (relative, now(), thread),
+            )
+        return {"path": relative}
+
     @app.get("/api/agent/workspace")
-    async def workspace(q: str = "", thread: str = ""):
+    async def workspace(request: Request, q: str = "", thread: str = "", root: str = ""):
+        ceiling = workspace_root()
+        explicit = "root" in request.query_params
+        relative = root if explicit else ""
         virtual = {}
         if thread:
             session = app.state.db.execute(
-                "SELECT id FROM threads WHERE id=?", (thread,)
+                "SELECT workspace FROM threads WHERE id=?", (thread,)
             ).fetchone()
             if session:
+                if not explicit:
+                    relative = session["workspace"] or ""
                 state = await app.state.graph.aget_state(config(thread))
                 virtual = state.values.get("files") or {}
-        return {"files": list_mentionable(workspace_root(), q, virtual)}
+        return {
+            "files": list_mentionable(
+                resolve_workspace(relative, ceiling), q, virtual
+            )
+        }
 
     @app.get("/api/agent/threads/{thread}/files")
     async def thread_files(thread: str, user: str | None = None):
@@ -625,6 +669,8 @@ def build_app(model, database=":memory:"):
             cfg = settings.current()
             skills = []
             mentions = []
+            ceiling = workspace_root()
+            relative, directory, label = "", ceiling, ceiling.name
             stamp = now()
             zone = (
                 request.headers.get("X-Valet-Time-Zone")
@@ -649,9 +695,12 @@ def build_app(model, database=":memory:"):
                     zone = stored_config.get("time_zone", zone)
                     cfg = AgentSettings.model_validate(stored_config)
                     skills = json.loads(saved["skills"])
+                    relative = stored_config.get("workspace") or ""
+                    directory = resolve_workspace(relative, ceiling)
+                    label = relative or directory.name
                     state = await app.state.graph.aget_state(config(thread))
                     mentions = resolve_mentions(
-                        workspace_root(),
+                        directory,
                         stored_config.get("file_mentions") or [],
                         state.values.get("files") or {},
                         strict=False,
@@ -661,16 +710,27 @@ def build_app(model, database=":memory:"):
                 if not isinstance(props, dict):
                     raise HTTPException(422, "本轮选项必须是对象")
                 skills = await settings.select_skills(props.get("skills", []))
+                chosen = props.get("workspace", None)
+                if chosen is None:
+                    saved_workspace = db.execute(
+                        "SELECT workspace FROM threads WHERE id=?", (thread,)
+                    ).fetchone()
+                    chosen = saved_workspace["workspace"] if saved_workspace else ""
+                relative = chosen or ""
+                directory = resolve_workspace(relative, ceiling)
+                label = relative or directory.name
                 state = await app.state.graph.aget_state(config(thread))
                 mentions = resolve_mentions(
-                    workspace_root(),
+                    directory,
                     props.get("files", []),
                     state.values.get("files") or {},
                     strict=True,
                 )
             calendar = TurnDate.at(turn_stamp, zone)
-            evidence = CallEvidence(skills, calendar, mentions)
-            bridge = app.state.turn_bridge(cfg, skills, evidence, calendar, mentions)
+            evidence = CallEvidence(skills, calendar, mentions, label)
+            bridge = app.state.turn_bridge(
+                cfg, skills, evidence, calendar, mentions, label
+            )
             async with transaction(db):
                 if not body.resume:
                     db.execute(
@@ -683,18 +743,22 @@ def build_app(model, database=":memory:"):
                                     "time_zone": calendar.zone,
                                     "local_date": calendar.date,
                                     "file_mentions": [item["path"] for item in mentions],
+                                    "workspace": relative,
                                 }
                             ),
                             json.dumps(skills, ensure_ascii=False),
                         ),
                     )
                     db.execute(
-                        "INSERT OR IGNORE INTO threads VALUES(?,?,?,?)",
+                        "INSERT OR IGNORE INTO threads(id, title, created_at, updated_at) VALUES(?,?,?,?)",
                         (thread, "新对话", stamp, stamp),
                     )
                     db.execute(
                         "UPDATE threads SET title=? WHERE id=? AND NOT EXISTS (SELECT 1 FROM turns WHERE thread=?)",
                         (user.content[:40], thread, thread),
+                    )
+                    db.execute(
+                        "UPDATE threads SET workspace=? WHERE id=?", (relative, thread)
                     )
                     db.execute(
                         "INSERT INTO turns VALUES(?,?,?,?,?,NULL,'running',NULL)",

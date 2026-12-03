@@ -3,6 +3,7 @@ import type {
   AgentConfig,
   ChatSession,
   MessageFeedback,
+  WorkspaceListing,
   ProviderInfo,
   SessionDetail,
   ScheduledTask,
@@ -142,10 +143,17 @@ export const api = {
     }),
   listFiles: (sessionId: string) => directThread(sessionId) ? Promise.resolve({ files: [] as WorkspaceFile[] }) :
     request<{ files: WorkspaceFile[] }>(`/api/sessions/${sessionId}/files`),
-  workspaceFiles: (query: string, threadId = '') =>
+  workspaceFiles: (query: string, threadId = '', root = '') =>
     agentRequest<{ files: MentionFile[] }>(
-      `/workspace?q=${encodeURIComponent(query)}&thread=${encodeURIComponent(threadId)}`,
+      `/workspace?q=${encodeURIComponent(query)}&thread=${encodeURIComponent(threadId)}&root=${encodeURIComponent(root)}`,
     ),
+  directories: (path = '') =>
+    agentRequest<WorkspaceListing>(`/directories?path=${encodeURIComponent(path)}`),
+  setWorkspace: (threadId: string, path: string) =>
+    agentRequest<{ path: string }>(`/threads/${encodeURIComponent(threadId)}/workspace`, {
+      method: 'PUT',
+      body: JSON.stringify({ path }),
+    }),
   writtenFiles: (sessionId: string, userId: string) => directThread(sessionId)
     ? agentRequest<{ files: WrittenFile[] }>(`/threads/${encodeURIComponent(sessionId)}/files?user=${encodeURIComponent(userId)}`)
     : Promise.resolve({ files: [] as WrittenFile[] }),

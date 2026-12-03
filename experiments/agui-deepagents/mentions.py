@@ -51,6 +51,56 @@ def workspace_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def resolve_workspace(path: str, ceiling: Path) -> Path:
+    """A directory inside `ceiling`. An empty path is the ceiling itself."""
+    ceiling = ceiling.resolve()
+    if not isinstance(path, str) or len(path) > 240:
+        raise HTTPException(422, "工作目录无效")
+    if not path:
+        if not ceiling.is_dir():
+            raise HTTPException(422, "工作目录不存在")
+        return ceiling
+    if (
+        path.startswith("/")
+        or "\\" in path
+        or any(part in ("", ".", "..") or part.startswith(".") for part in path.split("/"))
+    ):
+        raise HTTPException(422, "工作目录无效")
+    chosen = (ceiling / path).resolve()
+    if not chosen.is_relative_to(ceiling) or not chosen.is_dir():
+        raise HTTPException(422, "工作目录不存在")
+    return chosen
+
+
+def workspace_listing(path: Path, ceiling: Path):
+    ceiling = ceiling.resolve()
+    path = path.resolve()
+    relative = "" if path == ceiling else path.relative_to(ceiling).as_posix()
+    parent = None
+    if path != ceiling:
+        above = path.parent
+        parent = "" if above == ceiling else above.relative_to(ceiling).as_posix()
+    directories = []
+    for child in sorted(path.iterdir(), key=lambda item: item.name):
+        if not child.is_dir() or child.name in SKIP_DIRS or child.name.startswith("."):
+            continue
+        try:
+            resolved = child.resolve()
+        except OSError:
+            continue
+        if not resolved.is_relative_to(ceiling):
+            continue
+        directories.append(
+            {"path": resolved.relative_to(ceiling).as_posix(), "name": child.name}
+        )
+    return {
+        "path": relative,
+        "name": path.name,
+        "parent": parent,
+        "directories": directories,
+    }
+
+
 def _secret_name(name: str) -> bool:
     lowered = name.lower()
     return (

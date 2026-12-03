@@ -77,11 +77,12 @@ def tool_name(tool):
 
 
 class TurnPolicy(AgentMiddleware):
-    def __init__(self, enabled, skills, calendar, files=()):
+    def __init__(self, enabled, skills, calendar, files=(), workspace=""):
         self.calendar = calendar
         self.enabled = frozenset(enabled)
         self.skills = skills
         self.files = list(files)
+        self.workspace = workspace
 
     async def awrap_model_call(self, request, handler):
         tools = [t for t in request.tools if tool_name(t) in self.enabled]
@@ -99,6 +100,11 @@ class TurnPolicy(AgentMiddleware):
             request.system_message, self.calendar.instructions(question)
         )
         notice = ""
+        if self.workspace:
+            system = append_to_system_message(
+                system,
+                f"工作目录：{self.workspace}。点名的项目文件只来自这个目录，不能读取目录之外的文件。",
+            )
         if self.files:
             blocks = []
             for item in self.files:
@@ -167,10 +173,11 @@ class CallEvidence(AsyncCallbackHandler):
 
     run_inline = True
 
-    def __init__(self, skills, calendar, files=()):
+    def __init__(self, skills, calendar, files=(), workspace=""):
         self.calendar = calendar
         self.skills = skills
         self.files = list(files)
+        self.workspace = workspace
         self.calls = {}
 
     async def on_chat_model_start(
@@ -210,6 +217,7 @@ class CallEvidence(AsyncCallbackHandler):
                 for item in self.files
                 if supplied(item["text"] or f"### {item['path']}")
             ],
+            "workspace": self.workspace if self.workspace and supplied(f"工作目录：{self.workspace}") else None,
         }
 
     async def on_llm_end(self, response, *, run_id, **kwargs):

@@ -17,6 +17,7 @@ export const useChatStore = defineStore('chat', () => {
   const activeRunId = ref<string | null>(null)
   const loading = ref(false)
   const permissionMode = ref<'ask' | 'assist' | 'full'>('assist')
+  const workspace = ref('')
 
   const sessionsStore = useSessionsStore()
 
@@ -60,6 +61,7 @@ export const useChatStore = defineStore('chat', () => {
     const latest = runs.value.at(-1)
     reviews = detail.reviews
     choices = []
+    workspace.value = detail.session.workspace || ''
     pending.value = latest ? direct.approval(reviews, latest.id, choices) : null
     activeRunId.value = latest?.status === 'running' ? latest.id : null
     if (activeRunId.value) {
@@ -82,6 +84,7 @@ export const useChatStore = defineStore('chat', () => {
       await direct.execute(id, run, input, resume,
         step => receive({ event: 'step.updated', data: step }),
         text => receive({ event: 'message.delta', data: { run_id: run.id, text } }),
+        workspace.value,
       )
     } catch (error) {
       showError(error)
@@ -108,6 +111,7 @@ export const useChatStore = defineStore('chat', () => {
     thinking.value = null
     activeRunId.value = null
     permissionMode.value = 'assist'
+    workspace.value = ''
   }
 
   async function open(id: string) {
@@ -314,6 +318,7 @@ export const useChatStore = defineStore('chat', () => {
     thinking,
     activeRunId,
     permissionMode,
+    workspace,
     loading,
     busy,
     reset,

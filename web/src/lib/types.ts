@@ -150,6 +150,19 @@ export interface ChatSession {
   created_at: string
   updated_at: string
   permission_mode?: 'ask' | 'assist' | 'full'
+  workspace?: string
+}
+
+export interface WorkspaceDirectory {
+  path: string
+  name: string
+}
+
+export interface WorkspaceListing {
+  path: string
+  name: string
+  parent: string | null
+  directories: WorkspaceDirectory[]
 }
 
 export type PermissionChoice = 'once' | 'session' | 'reject'
