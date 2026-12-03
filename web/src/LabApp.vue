@@ -66,8 +66,11 @@ import {
 import { api } from '@/lib/api'
 import * as direct from '@/lib/agui'
 import type { AgentConfig, ChatSession, ProviderInfo } from '@/lib/types'
+import { useTheme } from '@/composables/useTheme'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
+
+const { isDark, toggle } = useTheme()
 
 const SUGGESTIONS = [
   '请只回复“连接成功”',
@@ -223,7 +226,6 @@ onMounted(async () => {
   await Promise.all([loadThreads().catch(() => undefined), loadConfig().catch(() => undefined)])
   const id = location.pathname.match(/^\/c\/(ag-[^/]+)/)?.[1]
   if (id) await chat.open(id)
-  if (sessions.llmConfigured === false) settingsOpen.value = true
 })
 </script>
 
@@ -231,7 +233,7 @@ onMounted(async () => {
   <div class="flex h-dvh bg-background text-foreground">
     <aside class="flex w-64 shrink-0 flex-col border-r">
       <div class="flex h-14 items-center px-3">
-        <Button class="w-full" @click="newChat">
+        <Button class="w-full" variant="outline" @click="newChat">
           <PlusIcon />
           新对话
         </Button>
@@ -276,34 +278,51 @@ onMounted(async () => {
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <Button class="ml-auto" variant="outline" size="sm" @click="settingsOpen = true">配置模型</Button>
+        <Button variant="ghost" size="sm" class="ml-auto" @click="toggle">{{ isDark ? '浅色' : '深色' }}</Button>
+        <Button v-if="turns.length" variant="outline" size="sm" @click="settingsOpen = true">配置模型</Button>
       </header>
 
       <MessageScrollerProvider auto-scroll>
         <div class="min-h-0 flex-1">
           <MessageScroller class="h-full">
             <MessageScrollerViewport>
-              <MessageScrollerContent class="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6">
-                <div v-if="!turns.length && !chat.loading" class="py-16 text-center">
-                  <h1 class="text-2xl font-semibold tracking-tight">想让 Valet 做什么？</h1>
-                  <div v-if="ready" class="mt-6 flex flex-wrap justify-center gap-2">
-                    <Button
-                      v-for="prompt in SUGGESTIONS"
-                      :key="prompt"
-                      variant="outline"
-                      size="sm"
-                      @click="send(prompt)"
-                    >
-                      {{ prompt }}
-                    </Button>
+              <MessageScrollerContent
+                class="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-8 md:px-8"
+                :class="!turns.length && 'justify-center'"
+              >
+                <div v-if="!turns.length && !chat.loading" class="grid items-center gap-8 md:grid-cols-2">
+                  <div>
+                    <h1 class="text-4xl font-semibold leading-[1.1] tracking-tight">想让 Valet 做什么？</h1>
+                    <p class="mt-3 max-w-[36ch] text-sm leading-relaxed text-muted-foreground">
+                      把任务交给 Deep Agents。需要动手时，会停在这里等你批准。
+                    </p>
+                    <Button v-if="!ready" class="mt-6" @click="settingsOpen = true">配置模型</Button>
+                    <div v-else class="mt-6 flex flex-col items-start gap-2">
+                      <button
+                        v-for="prompt in SUGGESTIONS"
+                        :key="prompt"
+                        type="button"
+                        class="text-left text-sm text-foreground underline-offset-4 hover:underline"
+                        @click="send(prompt)"
+                      >
+                        {{ prompt }}
+                      </button>
+                    </div>
                   </div>
-                  <Button v-else class="mt-6" @click="settingsOpen = true">配置模型</Button>
+                  <img
+                    src="/lab-banner.jpg"
+                    alt="窗边桌上的一张白纸和一支黑笔"
+                    width="1280"
+                    height="720"
+                    class="lab-banner aspect-video w-full rounded-xl object-cover"
+                  />
                 </div>
 
                 <MessageScrollerItem
                   v-for="turn in turns"
                   :key="turn.key"
                   :message-id="turn.key"
+                  class="mx-auto w-full max-w-3xl"
                   scroll-anchor
                 >
                   <div class="flex flex-col gap-4">
@@ -451,3 +470,22 @@ onMounted(async () => {
     <Toaster position="top-center" />
   </div>
 </template>
+
+<style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .lab-banner {
+    animation: lab-banner-in 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+@keyframes lab-banner-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+</style>
