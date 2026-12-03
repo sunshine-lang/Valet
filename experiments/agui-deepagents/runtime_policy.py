@@ -333,6 +333,9 @@ class RuntimeSettings:
         key, base = self.credentials(settings)
         if not key or not base:
             raise HTTPException(422, "所选模型缺少接口地址或 API Key。")
+        extra = None
+        if settings.thinking_effort != "off" and "Qwen" in settings.model:
+            extra = {"enable_thinking": True}
         return ChatOpenAI(
             model=settings.model,
             api_key=key,
@@ -342,4 +345,5 @@ class RuntimeSettings:
             max_tokens=settings.max_output_tokens,
             max_retries=1,
             timeout=60,
+            extra_body=extra,
         )

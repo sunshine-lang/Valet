@@ -216,6 +216,24 @@ def files_written_in_turn(state, user_id):
     return previews
 
 
+WRITE_APPROVAL = ("write_file", "edit_file", "delete", "save_note")
+
+
+def approval_for(permission: str, enabled) -> dict:
+    if permission == "full":
+        chosen = ()
+    elif permission == "ask":
+        chosen = WRITE_APPROVAL
+    else:
+        chosen = ("save_note",)
+    allowed = set(enabled)
+    return {
+        name: {"allowed_decisions": ["approve", "reject"]}
+        for name in chosen
+        if name in allowed
+    }
+
+
 @tool
 def double_number(number: int) -> int:
     """Double an integer. Use this tool for requests to double a number."""
@@ -332,16 +350,12 @@ def build_app(model, database=":memory:"):
                 app.state.settings, app.state.catalog = settings, catalog
                 app.state.graph, app.state.db = graph, db
 
-                def turn_bridge(cfg, skills, evidence, calendar, files=(), workspace=""):
+                def turn_bridge(cfg, skills, evidence, calendar, files=(), workspace="", permission="assist"):
                     selected_model = settings.make_model(cfg)
                     enabled = cfg.enabled_tools if cfg.tool_calling else []
                     policy = TurnPolicy(enabled, skills, calendar, files, workspace)
                     custom = [t for t in custom_tools if t.name in enabled]
-                    approval = (
-                        {"save_note": {"allowed_decisions": ["approve", "reject"]}}
-                        if "save_note" in enabled
-                        else {}
-                    )
+                    approval = approval_for(permission, enabled)
                     turn_graph = create_deep_agent(
                         model=selected_model,
                         tools=custom,
@@ -887,6 +901,7 @@ def build_app(model, database=":memory:"):
             )
             checkpoint_before = None
             turn_stamp = stamp
+            permission = "assist"
             if body.resume or continuing:
                 turn_stamp = db.execute(
                     "SELECT started_at FROM turns WHERE id=?", (turn,)
@@ -906,6 +921,7 @@ def build_app(model, database=":memory:"):
                     cfg = LabSettings.model_validate(stored_config)
                     skills = json.loads(saved["skills"])
                     relative = stored_config.get("workspace") or ""
+                    permission = stored_config.get("permission") or "assist"
                     directory = resolve_workspace(relative, ceiling)
                     label = relative or directory.name
                     state = await app.state.graph.aget_state(config(thread))
@@ -920,6 +936,10 @@ def build_app(model, database=":memory:"):
                 if not isinstance(props, dict):
                     raise HTTPException(422, "本轮选项必须是对象")
                 skills = select_skills(props.get("skills", []))
+                raw_permission = props.get("permission") or "assist"
+                if raw_permission not in ("ask", "assist", "full"):
+                    raise HTTPException(422, "权限无效")
+                permission = raw_permission
                 chosen = props.get("workspace", None)
                 if chosen is None:
                     saved_workspace = db.execute(
@@ -951,7 +971,7 @@ def build_app(model, database=":memory:"):
             calendar = TurnDate.at(turn_stamp, zone)
             evidence = CallEvidence(skills, calendar, mentions, label)
             bridge = app.state.turn_bridge(
-                cfg, skills, evidence, calendar, mentions, label
+                cfg, skills, evidence, calendar, mentions, label, permission
             )
             async with transaction(db):
                 if not body.resume and not continuing:
@@ -966,6 +986,7 @@ def build_app(model, database=":memory:"):
                                     "local_date": calendar.date,
                                     "file_mentions": [item["path"] for item in mentions],
                                     "workspace": relative,
+                                    "permission": permission,
                                 }
                             ),
                             json.dumps(skills, ensure_ascii=False),

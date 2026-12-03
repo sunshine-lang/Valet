@@ -136,7 +136,7 @@ export function decisions(reviews: Review[], choices: string[]): ResumeEntry[] {
 export type DirectDetail = Awaited<ReturnType<typeof loadThread>>
 
 export async function execute(threadId: string, run: Run, input: Message | null, resume: ResumeEntry[] | undefined,
-  update: (step: Step) => void, delta: (text: string) => void, workspace = '', continueFrom = '') {
+  update: (step: Step) => void, delta: (text: string) => void, workspace = '', continueFrom = '', permission = 'assist', reasoning?: (text: string) => void) {
   await saving
   const { HttpAgent } = await import('@ag-ui/client')
   const agent = new HttpAgent({ url: base, threadId,
@@ -162,11 +162,13 @@ export async function execute(threadId: string, run: Run, input: Message | null,
       if (step) { step.output = event.content; step.status = 'ok'; update({ ...step }) }
     },
     onRunErrorEvent: ({ event }) => { throw new Error(event.message) },
+    onReasoningMessageContentEvent: ({ event }) => reasoning?.(event.delta),
   }
   const props: Record<string, unknown> = input ? {
     skills: [...(input.skill_names ?? [])],
     files: [...(input.mentions ?? [])],
     workspace,
+    permission,
   } : {}
   if (continueFrom) props.continue_from = continueFrom
   const runId = continueFrom || !input ? 'agr-' + crypto.randomUUID() : run.id

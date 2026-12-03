@@ -125,19 +125,19 @@ const permissions = [
   {
     id: 'ask' as const,
     label: '请求批准',
-    detail: '只在所选目录内工作。联网和保存会询问你',
+    detail: '写文件、改文件、删除和保存便签前询问你',
     icon: HandIcon,
   },
   {
     id: 'assist' as const,
     label: '帮我批准',
-    detail: '只在所选目录内工作。风险操作才询问你',
+    detail: '只有保存便签前询问你',
     icon: ShieldCheckIcon,
   },
   {
     id: 'full' as const,
     label: '完全访问权限',
-    detail: '只在所选目录内读写。到不了这个目录外面',
+    detail: '工具直接执行，不再询问',
     icon: TriangleAlertIcon,
   },
 ]
@@ -683,6 +683,7 @@ defineExpose({ focus })
         <div v-if="attachOpen" class="absolute bottom-full left-0 z-20 mb-2 flex items-end">
           <div class="w-44 overflow-hidden rounded-2xl border bg-popover py-1 text-popover-foreground shadow-lg">
             <button
+              v-if="!directMode"
               type="button"
               class="flex h-11 w-full items-center gap-3 px-3 text-left text-[14px] hover:bg-muted/70"
               @mouseenter="attachPage = 'files'"
@@ -741,6 +742,7 @@ defineExpose({ focus })
             </div>
             <div class="border-t py-1">
               <button
+                v-if="!directMode"
                 type="button"
                 class="flex h-10 w-full items-center gap-2.5 px-3 text-left text-[13px] hover:bg-muted/60"
                 @click="openSkillLibrary(true)"

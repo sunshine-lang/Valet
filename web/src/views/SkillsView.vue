@@ -6,6 +6,7 @@ import { toast } from 'vue-sonner'
 import MarkdownText from '@/components/MarkdownText.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { Button } from '@/components/ui/button'
+import { directMode } from '@/lib/agui'
 import { api, ApiError } from '@/lib/api'
 import type { SkillDetail, SkillInfo } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -158,7 +159,7 @@ onMounted(load)
       <Button variant="outline" size="icon-sm" class="rounded-lg" title="刷新" @click="load">
         <RefreshCwIcon />
       </Button>
-      <Button size="sm" class="rounded-lg" @click="adding = !adding">
+      <Button v-if="!directMode" size="sm" class="rounded-lg" @click="adding = !adding">
         <PlusIcon />
         添加
       </Button>

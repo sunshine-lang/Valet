@@ -18,6 +18,7 @@ import {
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
+import { directMode } from '@/lib/agui'
 import { formatCost, formatTokens } from '@/lib/format'
 import type { ChatSession, RunStatus } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -107,8 +108,10 @@ onUnmounted(() => clearInterval(statusTimer))
 
 const places = [
   { to: '/skills', label: '技能', icon: BlocksIcon },
-  { to: '/knowledge', label: '知识库', icon: LibraryIcon },
-  { to: '/schedules', label: '定时任务', icon: CalendarClockIcon },
+  ...(directMode ? [] : [
+    { to: '/knowledge', label: '知识库', icon: LibraryIcon },
+    { to: '/schedules', label: '定时任务', icon: CalendarClockIcon },
+  ]),
 ]
 
 const itemClass = (active: boolean) =>
@@ -224,6 +227,7 @@ const itemClass = (active: boolean) =>
         )"
       >
         <button
+          v-if="!directMode"
           class="flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-[13px] hover:bg-muted/70"
           @click="usageOpen = !usageOpen"
         >

@@ -86,6 +86,8 @@ export const useChatStore = defineStore('chat', () => {
         text => receive({ event: 'message.delta', data: { run_id: run.id, text } }),
         workspace.value,
         continueFrom,
+        permissionMode.value,
+        text => receive({ event: 'message.thinking', data: { run_id: run.id, text } }),
       )
     } catch (error) {
       showError(error)

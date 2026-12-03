@@ -201,6 +201,32 @@ class LabTests(unittest.TestCase):
             self.assertEqual(other.status_code, 200)
             self.assertFalse(other.json()["config"]["api_key_set"])
 
+    def test_ask_permission_pauses_before_a_write(self):
+        model = ScriptedModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "w",
+                            "name": "write_file",
+                            "args": {"file_path": "/notes/a.txt", "content": "检查点"},
+                        }
+                    ],
+                )
+            ]
+        )
+        with TestClient(build_app(model)) as client:
+            self.events(
+                client,
+                "ask-write",
+                [{"id": "u", "role": "user", "content": "写下来"}],
+                forwardedProps={"permission": "ask"},
+            )
+            snap = client.get("/api/agent/threads/ask-write").json()
+            self.assertEqual(snap["turns"][0]["status"], "awaiting_confirmation")
+            self.assertEqual(snap["pending"][0]["actions"][0]["name"], "write_file")
+
     def test_tools_come_from_deep_agents_and_skills_are_local(self):
         model = ScriptedModel(responses=[AIMessage(content="ok")])
         with TestClient(build_app(model)) as client:
