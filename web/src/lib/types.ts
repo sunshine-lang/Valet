@@ -37,6 +37,12 @@ export interface WorkspaceFile {
   zone: 'uploads' | 'workspace' | 'outputs'
 }
 
+export interface MentionFile {
+  path: string
+  name: string
+  kind: 'project' | 'thread'
+}
+
 export interface WrittenFile {
   path: string
   name: string
@@ -74,6 +80,7 @@ export interface Message {
   tool_name: string | null
   attachments: Attachment[] | null
   skill_names: string[] | null
+  mentions: string[] | null
   feedback: MessageFeedback | null
   created_at: string
 }

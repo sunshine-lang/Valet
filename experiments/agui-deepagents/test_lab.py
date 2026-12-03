@@ -1,6 +1,8 @@
 """Exercise the real HTTP adapter and Deep Agents interrupt with scripted model choices."""
 
+import hashlib
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -501,6 +503,87 @@ class LabTests(unittest.TestCase):
         )
         self.assertEqual(missing.status_code, 404)
         self.assertEqual(other.status_code, 404)
+
+    def test_at_mention_sends_the_file_without_replacing_the_user_text(self):
+        marker = "点名标记 ALPHA-MENTION\n"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "README.md").write_text(marker, encoding="utf-8")
+            (root / ".env").write_text("SECRET=1\n", encoding="utf-8")
+            model = ScriptedModel(
+                responses=[
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "id": "note",
+                                "name": "write_file",
+                                "args": {
+                                    "file_path": "/notes/preview.txt",
+                                    "content": "虚拟文件",
+                                },
+                            }
+                        ],
+                    ),
+                    AIMessage(content="写好了"),
+                    AIMessage(content="看到了"),
+                ]
+            )
+            with (
+                TestClient(build_app(model)) as client,
+                patch.dict(os.environ, {"LAB_WORKSPACE": folder}),
+            ):
+                listed = client.get("/api/agent/workspace", params={"q": "readme"}).json()
+                self.assertEqual([item["path"] for item in listed["files"]], ["README.md"])
+                hidden = client.get("/api/agent/workspace", params={"q": ".env"}).json()
+                self.assertEqual(hidden["files"], [])
+                rejected = client.post(
+                    "/api/agent",
+                    json={
+                        "threadId": "mention-bad",
+                        "runId": "bad-run",
+                        "messages": [{"id": "u", "role": "user", "content": "看密钥"}],
+                        "tools": [],
+                        "context": [],
+                        "state": {},
+                        "forwardedProps": {"files": ["../.env"]},
+                    },
+                )
+                self.assertEqual(rejected.status_code, 422)
+                self.events(
+                    client,
+                    "mention-thread",
+                    [{"id": "u1", "role": "user", "content": "先写一份"}],
+                )
+                named = client.get(
+                    "/api/agent/workspace",
+                    params={"q": "preview", "thread": "mention-thread"},
+                ).json()
+                self.assertIn(
+                    "/notes/preview.txt", [item["path"] for item in named["files"]]
+                )
+                self.events(
+                    client,
+                    "mention-thread",
+                    [{"id": "u2", "role": "user", "content": "看我点名的文件"}],
+                    forwardedProps={
+                        "files": ["README.md", "/notes/preview.txt"]
+                    },
+                )
+                snap = client.get("/api/agent/threads/mention-thread").json()
+        user = next(
+            m for m in snap["messages"] if m["role"] == "user" and m["id"] == "u2"
+        )
+        self.assertEqual(user["content"], "看我点名的文件")
+        self.assertNotIn(marker.strip(), user["content"])
+        turn = snap["turns"][-1]
+        self.assertEqual(turn["file_mentions"], ["README.md", "/notes/preview.txt"])
+        loaded = {item["path"]: item["sha256"] for item in turn["model_calls"][0]["loaded_files"]}
+        self.assertEqual(loaded["README.md"], hashlib.sha256(marker.encode()).hexdigest())
+        self.assertEqual(
+            loaded["/notes/preview.txt"],
+            hashlib.sha256("虚拟文件".encode()).hexdigest(),
+        )
 
     def test_chat_and_readonly_tool(self):
         model = ScriptedModel(

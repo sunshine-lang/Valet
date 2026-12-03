@@ -12,6 +12,7 @@ import type {
   ToolInfo,
   Usage,
   WorkspaceFile,
+  MentionFile,
   WrittenFile,
 } from './types'
 
@@ -141,6 +142,10 @@ export const api = {
     }),
   listFiles: (sessionId: string) => directThread(sessionId) ? Promise.resolve({ files: [] as WorkspaceFile[] }) :
     request<{ files: WorkspaceFile[] }>(`/api/sessions/${sessionId}/files`),
+  workspaceFiles: (query: string, threadId = '') =>
+    agentRequest<{ files: MentionFile[] }>(
+      `/workspace?q=${encodeURIComponent(query)}&thread=${encodeURIComponent(threadId)}`,
+    ),
   writtenFiles: (sessionId: string, userId: string) => directThread(sessionId)
     ? agentRequest<{ files: WrittenFile[] }>(`/threads/${encodeURIComponent(sessionId)}/files?user=${encodeURIComponent(userId)}`)
     : Promise.resolve({ files: [] as WrittenFile[] }),

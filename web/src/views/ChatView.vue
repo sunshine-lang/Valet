@@ -343,7 +343,7 @@ function skillTitle(name: string) {
   return catalogSkills.value.find((skill) => skill.name === name)?.title ?? name
 }
 
-async function submit(text: string, files: File[] = [], skills: string[] = []) {
+async function submit(text: string, files: File[] = [], skills: string[] = [], mentions: string[] = []) {
   if (!modelReady.value) return
   stickToBottom.value = true
   if (!sessionId.value) {
@@ -351,7 +351,7 @@ async function submit(text: string, files: File[] = [], skills: string[] = []) {
     router.replace(`/c/${id}`)
     sessions.refresh()
   }
-  await chat.send(text, files, skills)
+  await chat.send(text, files, skills, mentions)
   await refreshFiles()
 }
 
@@ -409,6 +409,8 @@ watch(
           :effort="agentConfig?.thinking_effort"
           :allow-images="agentConfig?.image_input === true"
           :skills="catalogSkills"
+          :thread-id="sessionId ?? chat.sessionId ?? ''"
+          :workspace="workspaceFiles"
           :context="contextEstimate"
           :permission="chat.permissionMode"
           :preview-text="previewPrompt"
@@ -458,6 +460,16 @@ watch(
                     <span class="truncate">{{ file.name }}</span>
                   </a>
                 </template>
+              </div>
+              <div v-if="g.user.mentions?.length" class="mb-1.5 flex flex-wrap gap-1">
+                <span
+                  v-for="path in g.user.mentions"
+                  :key="path"
+                  class="max-w-full truncate rounded-md bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                  :title="path"
+                >
+                  {{ path }}
+                </span>
               </div>
               <div v-if="g.user.skill_names?.length" class="mb-1.5 flex flex-wrap gap-1">
                 <span
@@ -591,6 +603,8 @@ watch(
         :effort="agentConfig?.thinking_effort"
         :allow-images="agentConfig?.image_input === true"
         :skills="catalogSkills"
+        :thread-id="sessionId ?? chat.sessionId ?? ''"
+        :workspace="workspaceFiles"
         :context="contextEstimate"
         :permission="chat.permissionMode"
         @update:permission="chat.permissionMode = $event"

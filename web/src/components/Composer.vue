@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { ArrowUpIcon, CheckIcon, ChevronRightIcon, HammerIcon, HandIcon, PaperclipIcon, PinIcon, PlusIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SparklesIcon, SquareIcon, TriangleAlertIcon, UploadIcon, XIcon } from '@lucide/vue'
+import { ArrowUpIcon, CheckIcon, ChevronRightIcon, FileTextIcon, HammerIcon, HandIcon, PaperclipIcon, PinIcon, PlusIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SparklesIcon, SquareIcon, TriangleAlertIcon, UploadIcon, XIcon } from '@lucide/vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import ContextMeter from '@/components/ContextMeter.vue'
 import { Button } from '@/components/ui/button'
+import { directMode } from '@/lib/agui'
+import { api } from '@/lib/api'
+import { applyMention, mentionQuery as mentionToken } from '@/lib/mentions'
+import type { MentionFile, WorkspaceFile } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 interface CatalogSkill {
@@ -25,6 +29,8 @@ const props = withDefaults(
     permission?: 'ask' | 'assist' | 'full'
     allowImages?: boolean
     previewText?: string
+    threadId?: string
+    workspace?: WorkspaceFile[]
     skills?: CatalogSkill[]
     context?: {
       limit: number
@@ -46,12 +52,14 @@ const props = withDefaults(
     permission: 'assist',
     allowImages: false,
     previewText: '',
+    threadId: '',
+    workspace: () => [],
     skills: () => [],
     context: () => ({ limit: 131_072, system: 0, tools: 0, messages: 0, connectors: 0, skills: 0 }),
   },
 )
 const emit = defineEmits<{
-  submit: [text: string, files: File[], skills: string[]]
+  submit: [text: string, files: File[], skills: string[], mentions: string[]]
   stop: []
   'update:model': [model: string]
   'update:effort': [effort: string]
@@ -70,6 +78,12 @@ interface PendingFile {
 const router = useRouter()
 const pending = ref<PendingFile[]>([])
 const selectedSkills = ref<CatalogSkill[]>([])
+const selectedMentions = ref<MentionFile[]>([])
+const mentionFiles = ref<MentionFile[]>([])
+const mentionLoading = ref(false)
+const mentionIndex = ref(0)
+let mentionRequest = 0
+let mentionTimer: ReturnType<typeof setTimeout> | undefined
 const fileInput = ref<HTMLInputElement>()
 const skillSearch = ref<HTMLInputElement>()
 const dragging = ref(false)
@@ -230,7 +244,19 @@ const modelOptions = computed(() => {
 
 const text = defineModel<string>({ default: '' })
 const textarea = ref<HTMLTextAreaElement>()
+const cursor = ref(0)
 const slashIndex = ref(0)
+
+function syncCursor() {
+  cursor.value = textarea.value?.selectionStart ?? text.value.length
+}
+
+function onInput() {
+  syncCursor()
+  resize()
+}
+
+const activeMention = computed(() => mentionToken(text.value, cursor.value))
 
 const slashQuery = computed(() => {
   const match = text.value.match(/^\/(\S*)$/)
@@ -244,6 +270,67 @@ const slashMatches = computed(() => {
   return props.skills.filter((skill) =>
     [skill.name, skill.title, skill.description].some((item) => item.toLowerCase().includes(needle)),
   )
+})
+
+function chooseMention(file: MentionFile) {
+  if (!selectedMentions.value.some((item) => item.path === file.path)) {
+    if (selectedMentions.value.length >= 8) {
+      toast.error('一次最多点名 8 个文件')
+      return
+    }
+    selectedMentions.value = [...selectedMentions.value, file]
+  }
+  const next = applyMention(text.value, cursor.value)
+  text.value = next.text
+  nextTick(() => {
+    textarea.value?.setSelectionRange(next.cursor, next.cursor)
+    syncCursor()
+    resize()
+    textarea.value?.focus()
+  })
+}
+
+function removeMention(path: string) {
+  selectedMentions.value = selectedMentions.value.filter((item) => item.path !== path)
+}
+
+async function loadMentions(query: string) {
+  const request = ++mentionRequest
+  mentionLoading.value = true
+  try {
+    const response = await api.workspaceFiles(query, props.threadId)
+    if (request === mentionRequest) mentionFiles.value = response.files
+  } catch {
+    if (request === mentionRequest) mentionFiles.value = []
+  } finally {
+    if (request === mentionRequest) mentionLoading.value = false
+  }
+}
+
+watch(activeMention, (query) => {
+  mentionIndex.value = 0
+  clearTimeout(mentionTimer)
+  if (query === null) {
+    mentionFiles.value = []
+    mentionLoading.value = false
+    return
+  }
+  if (!directMode) {
+    const needle = query.toLowerCase()
+    mentionFiles.value = props.workspace
+      .filter((file) => file.kind === 'file' && (!needle || file.path.toLowerCase().includes(needle)))
+      .slice(0, 30)
+      .map((file) => ({ path: file.path, name: file.name, kind: 'project' as const }))
+    return
+  }
+  mentionLoading.value = true
+  mentionTimer = setTimeout(() => {
+    void loadMentions(query)
+  }, 120)
+})
+
+watch(mentionFiles, (files) => {
+  if (mentionIndex.value >= files.length) mentionIndex.value = 0
 })
 
 function activateSkill(skill: CatalogSkill) {
@@ -307,13 +394,15 @@ function onDrop(event: DragEvent) {
 function submit() {
   const typed = text.value.trim()
   const skills = selectedSkills.value.map((skill) => skill.name)
-  if ((!typed && !pending.value.length && !skills.length) || props.disabled) return
+  const mentions = selectedMentions.value.map((item) => item.path)
+  if ((!typed && !pending.value.length && !skills.length && !mentions.length) || props.disabled) return
   const files = pending.value.map((item) => item.file)
   for (const item of pending.value) if (item.preview) URL.revokeObjectURL(item.preview)
   pending.value = []
   selectedSkills.value = []
+  selectedMentions.value = []
   closeAttach()
-  emit('submit', typed, files, skills)
+  emit('submit', typed, files, skills, mentions)
   text.value = ''
   nextTick(resize)
 }
@@ -323,6 +412,36 @@ watch(slashQuery, () => {
 })
 
 function onKeydown(e: KeyboardEvent) {
+  if (activeMention.value !== null) {
+    if (mentionFiles.value.length && e.key === 'ArrowDown') {
+      e.preventDefault()
+      mentionIndex.value = (mentionIndex.value + 1) % mentionFiles.value.length
+      return
+    }
+    if (mentionFiles.value.length && e.key === 'ArrowUp') {
+      e.preventDefault()
+      mentionIndex.value = (mentionIndex.value - 1 + mentionFiles.value.length) % mentionFiles.value.length
+      return
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault()
+      const file = mentionFiles.value[mentionIndex.value]
+      if (file) chooseMention(file)
+      else if (!mentionLoading.value) submit()
+      return
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      const next = applyMention(text.value, cursor.value)
+      text.value = next.text
+      nextTick(() => {
+        textarea.value?.setSelectionRange(next.cursor, next.cursor)
+        syncCursor()
+        resize()
+      })
+      return
+    }
+  }
   if (slashQuery.value !== null) {
     if (slashMatches.value.length && e.key === 'ArrowDown') {
       e.preventDefault()
@@ -391,6 +510,29 @@ defineExpose({ focus })
     @drop="onDrop"
   >
     <div
+      v-if="activeMention !== null"
+      class="absolute right-0 bottom-full left-0 z-30 mb-2 max-h-72 overflow-y-auto rounded-xl border bg-popover px-1.5 py-2 shadow-lg"
+    >
+      <div class="px-2.5 pb-1 text-[12px] text-muted-foreground">文件 ({{ mentionFiles.length }})</div>
+      <p v-if="mentionLoading && !mentionFiles.length" class="px-2.5 py-2 text-[13px] text-muted-foreground">查找文件…</p>
+      <p v-else-if="!mentionFiles.length" class="px-2.5 py-2 text-[13px] text-muted-foreground">没有匹配的文件</p>
+      <button
+        v-for="(file, index) in mentionFiles"
+        :key="file.path"
+        type="button"
+        :class="cn(
+          'flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px]',
+          index === mentionIndex ? 'bg-sky-100 text-sky-950 dark:bg-sky-950/70 dark:text-sky-100' : 'hover:bg-muted/70',
+        )"
+        @mouseenter="mentionIndex = index"
+        @click="chooseMention(file)"
+      >
+        <FileTextIcon class="size-4 shrink-0 text-sky-500" />
+        <span class="shrink-0 font-medium">{{ file.name }}</span>
+        <span class="min-w-0 flex-1 truncate text-muted-foreground">{{ file.path }}</span>
+      </button>
+    </div>
+    <div
       v-if="slashQuery !== null"
       class="absolute right-0 bottom-full left-0 z-30 mb-2 max-h-72 overflow-y-auto rounded-xl border bg-popover px-1.5 py-2 shadow-lg"
     >
@@ -438,7 +580,18 @@ defineExpose({ focus })
           <XIcon class="size-3" />
         </button>
       </span>
-      <SparklesIcon v-if="hero && !selectedSkills.length" class="mt-1 size-4 shrink-0 text-violet-500/80" />
+      <span
+        v-for="file in selectedMentions"
+        :key="file.path"
+        class="mt-0.5 inline-flex max-w-full shrink-0 items-center gap-1 rounded-full bg-sky-100 py-0.5 pr-1 pl-1.5 text-[13px] text-sky-900 dark:bg-sky-950/70 dark:text-sky-100"
+      >
+        <FileTextIcon class="size-4 shrink-0 text-sky-500" />
+        <span class="max-w-52 truncate" :title="file.path">{{ file.path }}</span>
+        <button type="button" class="rounded-full p-0.5 hover:bg-sky-200/80 dark:hover:bg-sky-900" title="取消文件" @click="removeMention(file.path)">
+          <XIcon class="size-3" />
+        </button>
+      </span>
+      <SparklesIcon v-if="hero && !selectedSkills.length && !selectedMentions.length" class="mt-1 size-4 shrink-0 text-violet-500/80" />
       <div class="relative min-w-0 flex-1">
         <div
           v-if="ghostText"
@@ -454,7 +607,10 @@ defineExpose({ focus })
             'w-full resize-none bg-transparent text-[14px] leading-6 outline-none placeholder:text-muted-foreground/70 disabled:opacity-50',
             hero ? 'min-h-20' : 'min-h-6',
           )"
-          @input="resize"
+          @input="onInput"
+          @keyup="syncCursor"
+          @click="syncCursor"
+          @select="syncCursor"
           @keydown="onKeydown"
           @paste="onPaste"
         />

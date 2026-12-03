@@ -27,6 +27,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import Field
 
+from mentions import list_mentionable, resolve_mentions, workspace_root
 from network_tools import NETWORK_TOOLS
 from runtime_policy import CallEvidence, RuntimeSettings, TurnDate, TurnPolicy
 
@@ -241,10 +242,10 @@ def build_app(model, database=":memory:"):
                 app.state.settings, app.state.catalog = settings, catalog
                 app.state.graph, app.state.db = graph, db
 
-                def turn_bridge(cfg, skills, evidence, calendar):
+                def turn_bridge(cfg, skills, evidence, calendar, files=()):
                     selected_model = settings.make_model(cfg)
                     enabled = cfg.enabled_tools if cfg.tool_calling else []
-                    policy = TurnPolicy(enabled, skills, calendar)
+                    policy = TurnPolicy(enabled, skills, calendar, files)
                     custom = [t for t in custom_tools if t.name in enabled]
                     approval = (
                         {"save_note": {"allowed_decisions": ["approve", "reject"]}}
@@ -392,6 +393,7 @@ def build_app(model, database=":memory:"):
             row["skill_names"] = [
                 item["name"] for item in json.loads(row.pop("skills") or "[]")
             ]
+            row["file_mentions"] = list((row["config_snapshot"] or {}).get("file_mentions") or [])
             row["model_calls"] = [
                 json.loads(c[0])
                 for c in db.execute(
@@ -472,6 +474,18 @@ def build_app(model, database=":memory:"):
                 )
             },
         }
+
+    @app.get("/api/agent/workspace")
+    async def workspace(q: str = "", thread: str = ""):
+        virtual = {}
+        if thread:
+            session = app.state.db.execute(
+                "SELECT id FROM threads WHERE id=?", (thread,)
+            ).fetchone()
+            if session:
+                state = await app.state.graph.aget_state(config(thread))
+                virtual = state.values.get("files") or {}
+        return {"files": list_mentionable(workspace_root(), q, virtual)}
 
     @app.get("/api/agent/threads/{thread}/files")
     async def thread_files(thread: str, user: str | None = None):
@@ -610,6 +624,7 @@ def build_app(model, database=":memory:"):
             settings = app.state.settings
             cfg = settings.current()
             skills = []
+            mentions = []
             stamp = now()
             zone = (
                 request.headers.get("X-Valet-Time-Zone")
@@ -634,14 +649,28 @@ def build_app(model, database=":memory:"):
                     zone = stored_config.get("time_zone", zone)
                     cfg = AgentSettings.model_validate(stored_config)
                     skills = json.loads(saved["skills"])
+                    state = await app.state.graph.aget_state(config(thread))
+                    mentions = resolve_mentions(
+                        workspace_root(),
+                        stored_config.get("file_mentions") or [],
+                        state.values.get("files") or {},
+                        strict=False,
+                    )
             else:
                 props = body.forwarded_props or {}
                 if not isinstance(props, dict):
                     raise HTTPException(422, "本轮选项必须是对象")
                 skills = await settings.select_skills(props.get("skills", []))
+                state = await app.state.graph.aget_state(config(thread))
+                mentions = resolve_mentions(
+                    workspace_root(),
+                    props.get("files", []),
+                    state.values.get("files") or {},
+                    strict=True,
+                )
             calendar = TurnDate.at(turn_stamp, zone)
-            evidence = CallEvidence(skills, calendar)
-            bridge = app.state.turn_bridge(cfg, skills, evidence, calendar)
+            evidence = CallEvidence(skills, calendar, mentions)
+            bridge = app.state.turn_bridge(cfg, skills, evidence, calendar, mentions)
             async with transaction(db):
                 if not body.resume:
                     db.execute(
@@ -653,6 +682,7 @@ def build_app(model, database=":memory:"):
                                     **cfg.snapshot_dict(),
                                     "time_zone": calendar.zone,
                                     "local_date": calendar.date,
+                                    "file_mentions": [item["path"] for item in mentions],
                                 }
                             ),
                             json.dumps(skills, ensure_ascii=False),

@@ -77,10 +77,11 @@ def tool_name(tool):
 
 
 class TurnPolicy(AgentMiddleware):
-    def __init__(self, enabled, skills, calendar):
+    def __init__(self, enabled, skills, calendar, files=()):
         self.calendar = calendar
         self.enabled = frozenset(enabled)
         self.skills = skills
+        self.files = list(files)
 
     async def awrap_model_call(self, request, handler):
         tools = [t for t in request.tools if tool_name(t) in self.enabled]
@@ -98,13 +99,28 @@ class TurnPolicy(AgentMiddleware):
             request.system_message, self.calendar.instructions(question)
         )
         notice = ""
+        if self.files:
+            blocks = []
+            for item in self.files:
+                block = f"### {item['path']}\n{item['text']}"
+                if item.get("truncated"):
+                    block += "\n…（只附上前面一段）"
+                blocks.append(block)
+            system = append_to_system_message(
+                system, "本轮用户点名的文件，内容如下：\n\n" + "\n\n".join(blocks)
+            )
+            names = "、".join(item["path"] for item in self.files)
+            notice += (
+                f"\n\n[本轮界面选择] 我点名了这些文件：{names}。"
+                "请直接依据上面附上的文件内容回答，不要说没有读到。"
+            )
         if self.skills:
             names = "、".join(skill["name"] for skill in self.skills)
             steps = "\n\n".join(f"### {s['name']}\n{s['body']}" for s in self.skills)
             system = append_to_system_message(
                 system, "本轮用户指定的技能和执行步骤：\n" + steps
             )
-            notice = (
+            notice += (
                 f"\n\n[本轮界面选择] 我已选择技能 {names}。"
                 "请实际执行该技能正文规定的步骤，再给我交付结果。"
                 "需要调用工具时请使用本轮可用工具，等待执行回执。"
@@ -151,9 +167,10 @@ class CallEvidence(AsyncCallbackHandler):
 
     run_inline = True
 
-    def __init__(self, skills, calendar):
+    def __init__(self, skills, calendar, files=()):
         self.calendar = calendar
         self.skills = skills
+        self.files = list(files)
         self.calls = {}
 
     async def on_chat_model_start(
@@ -187,6 +204,11 @@ class CallEvidence(AsyncCallbackHandler):
                 {"name": s["name"], "sha256": s["sha256"]}
                 for s in self.skills
                 if supplied(s["body"])
+            ],
+            "loaded_files": [
+                {"path": item["path"], "sha256": item["sha256"]}
+                for item in self.files
+                if supplied(item["text"] or f"### {item['path']}")
             ],
         }
 

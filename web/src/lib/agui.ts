@@ -35,6 +35,7 @@ export function saveDirectConfig(config: AgentConfig & { api_key?: string }) {
 interface Turn {
   id: string; thread: string; user_id: string; text: string
   config_snapshot?: Run['config_snapshot']; skill_names?: string[]
+  file_mentions?: string[]
   started_at: string; ended_at: string | null; status: Run['status']; error: string | null
 }
 interface Review { id: string; actions: { id: string; name: string; args: Record<string, unknown> }[] }
@@ -64,12 +65,13 @@ export function toolStep(run: Run, call: ToolCall, seq: number): Step {
 
 export function message(id: string, run: Run, role: Message['role'], content: string, seq: number): Message {
   return { id, run_id: run.id, session_id: run.session_id, role, content, seq, created_at: run.started_at,
-    attachments: null, skill_names: null, feedback: null, reasoning: null, tool_name: null, tool_calls: null, tool_call_id: null }
+    attachments: null, skill_names: null, mentions: null, feedback: null, reasoning: null, tool_name: null, tool_calls: null, tool_call_id: null }
 }
 
 export function project(snap: Snapshot) {
   const runs = snap.turns.map(row)
   const selected = new Map(snap.turns.map(t => [t.user_id, t.skill_names ?? []]))
+  const mentioned = new Map(snap.turns.map(t => [t.user_id, t.file_mentions ?? []]))
   const owners = new Map(snap.turns.map((t, i) => [t.user_id, runs[i]!]))
   const messages: Message[] = []
   const steps = new Map<string, Step>()
@@ -78,7 +80,10 @@ export function project(snap: Snapshot) {
     if (raw.role === 'user') run = owners.get(raw.id)
     if (!run) continue
     const m = message(raw.id, run, raw.role, raw.content ?? '', messages.length + 1)
-    if (raw.role === 'user') m.skill_names = selected.get(raw.id) ?? []
+    if (raw.role === 'user') {
+      m.skill_names = selected.get(raw.id) ?? []
+      m.mentions = mentioned.get(raw.id) ?? []
+    }
     m.feedback = snap.feedback[raw.id] ?? null
     if (raw.role === 'assistant') {
       run.llm_calls++
@@ -104,7 +109,12 @@ export function project(snap: Snapshot) {
   }
   // An accepted input can precede its first LangGraph checkpoint.
   for (const t of snap.turns) {
-    if (!messages.some(m => m.id === t.user_id)) messages.push(message(t.user_id, owners.get(t.user_id)!, 'user', t.text, messages.length + 1))
+    if (!messages.some(m => m.id === t.user_id)) {
+      const pending = message(t.user_id, owners.get(t.user_id)!, 'user', t.text, messages.length + 1)
+      pending.skill_names = selected.get(t.user_id) ?? []
+      pending.mentions = mentioned.get(t.user_id) ?? []
+      messages.push(pending)
+    }
   }
   return { session: snap.session, runs, messages, steps: [...steps.values()], reviews: snap.pending }
 }
@@ -152,5 +162,5 @@ export async function execute(threadId: string, run: Run, input: Message | null,
     },
     onRunErrorEvent: ({ event }) => { throw new Error(event.message) },
   }
-  await agent.runAgent({ runId: input ? run.id : 'agr-' + crypto.randomUUID(), resume, forwardedProps: input ? {skills: input.skill_names ?? []} : {} }, subscriber)
+  await agent.runAgent({ runId: input ? run.id : 'agr-' + crypto.randomUUID(), resume, forwardedProps: input ? {skills: input.skill_names ?? [], files: input.mentions ?? []} : {} }, subscriber)
 }

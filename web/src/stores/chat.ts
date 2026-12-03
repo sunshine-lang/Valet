@@ -242,7 +242,7 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  async function send(text: string, files: File[] = [], skills: string[] = []) {
+  async function send(text: string, files: File[] = [], skills: string[] = [], mentions: string[] = []) {
     const id = await ensureSession()
     if (direct.directMode) {
       if (!direct.directThread(id)) return toast.error('此会话来自旧运行时，请新建对话使用 Deep Agents。')
@@ -251,8 +251,9 @@ export const useChatStore = defineStore('chat', () => {
       const userId = crypto.randomUUID()
       const run = direct.row({ id: 'agr-' + crypto.randomUUID(), thread: id, user_id: userId,
         text, status: 'running', error: null, started_at: new Date().toISOString(), ended_at: null })
-      const input = direct.message(userId, run, 'user', text || '请按本轮指定技能处理。', messages.value.length + 1)
+      const input = direct.message(userId, run, 'user', text || (mentions.length ? '请根据我点名的文件处理。' : '请按本轮指定技能处理。'), messages.value.length + 1)
       input.skill_names = [...skills]
+      input.mentions = [...mentions]
       handle({ event: 'run.started', data: { run, user_message: input } })
       return runDirect(id, run, input)
     }
