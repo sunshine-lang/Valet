@@ -12,14 +12,17 @@ import { useRoute, useRouter } from 'vue-router'
 import AgentOrb from '@/components/AgentOrb.vue'
 import Composer from '@/components/Composer.vue'
 import ConfirmationCard from '@/components/ConfirmationCard.vue'
+import FilePreview from '@/components/FilePreview.vue'
 import MarkdownText from '@/components/MarkdownText.vue'
 import MessageActions from '@/components/MessageActions.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import RunActivity from '@/components/RunActivity.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import ToolCallCard from '@/components/ToolCallCard.vue'
+import { directThread } from '@/lib/agui'
 import { api } from '@/lib/api'
 import { formatCost, formatTokens, STOP_REASON_LABELS } from '@/lib/format'
+import { mergePreviews, previewsFromCalls, type WrittenPreview } from '@/lib/written'
 import type { AgentConfig, Message, ProviderInfo, Run, Step, ToolCall, ToolInfo, WorkspaceFile } from '@/lib/types'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
@@ -261,6 +264,67 @@ function hasActivityBody(g: RunGroup) {
 }
 
 const outputs = computed(() => workspaceFiles.value.filter((file) => file.zone === 'outputs'))
+const serverFiles = ref<Awaited<ReturnType<typeof api.writtenFiles>>['files']>([])
+const previewDismissed = ref('')
+const selectedPreview = ref('')
+let previewRequest = 0
+
+const localFiles = computed(() => {
+  const group = groups.value.at(-1)
+  if (!group) return []
+  return previewsFromCalls(
+    (activityRows.value[group.key] ?? []).map((row) => ({
+      name: row.call.name,
+      arguments: row.call.arguments,
+      status: row.stepStatus,
+      result: row.result?.content,
+    })),
+  )
+})
+
+const previewFiles = computed(() => mergePreviews(localFiles.value, serverFiles.value))
+const previewKey = computed(() => previewFiles.value.map((file) => file.path).join('|'))
+const panelOpen = computed(() => previewFiles.value.length > 0 && previewDismissed.value !== previewKey.value)
+const currentPreview = computed(() => previewFiles.value.find((file) => file.path === selectedPreview.value)?.path
+  ?? previewFiles.value.at(-1)?.path
+  ?? '')
+
+watch(previewFiles, (files) => {
+  if (!files.some((file) => file.path === selectedPreview.value)) {
+    selectedPreview.value = files.at(-1)?.path ?? ''
+  }
+})
+
+const previewQuery = computed(() => {
+  const id = sessionId.value ?? chat.sessionId ?? ''
+  const userId = groups.value.at(-1)?.user.id ?? ''
+  const signature = localFiles.value.map((file) => `${file.path}:${file.pending}`).join('|')
+  return JSON.stringify([id, userId, signature])
+})
+
+watch(previewQuery, async (query) => {
+  const [id, userId, signature] = JSON.parse(query) as [string, string, string]
+  const request = ++previewRequest
+  if (!id || !userId || !signature || !directThread(id)) {
+    if (request === previewRequest) serverFiles.value = []
+    return
+  }
+  try {
+    const response = await api.writtenFiles(id, userId)
+    if (request === previewRequest) serverFiles.value = response.files
+  } catch {
+    if (request === previewRequest) serverFiles.value = []
+  }
+})
+
+function closePreview() {
+  previewDismissed.value = previewKey.value
+}
+
+function openPreview(file?: WrittenPreview) {
+  previewDismissed.value = ''
+  selectedPreview.value = file?.path ?? previewFiles.value.at(-1)?.path ?? ''
+}
 
 async function refreshFiles() {
   const id = sessionId.value ?? chat.sessionId
@@ -372,7 +436,8 @@ watch(
   </div>
 
   <!-- 对话 -->
-  <template v-else>
+  <div v-else class="relative flex min-h-0 flex-1">
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
     <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto" @scroll="onScroll">
       <div class="mx-auto max-w-3xl space-y-8 px-6 py-8">
         <p v-if="chat.loading" class="text-center text-sm text-muted-foreground">加载中…</p>
@@ -498,6 +563,15 @@ watch(
     </div>
 
     <div class="mx-auto w-full max-w-3xl px-6 pb-5">
+      <div v-if="previewFiles.length && !panelOpen" class="mb-2">
+        <button
+          type="button"
+          class="inline-flex items-center rounded-lg bg-muted px-2.5 py-1 text-xs"
+          @click="openPreview()"
+        >
+          本轮文件 · {{ previewFiles.length }}
+        </button>
+      </div>
       <div v-if="outputs.length" class="mb-2 flex flex-wrap gap-2">
         <a
           v-for="file in outputs"
@@ -527,5 +601,13 @@ watch(
         @stop="chat.cancel"
       />
     </div>
-  </template>
+    </div>
+    <FilePreview
+      v-if="panelOpen"
+      :files="previewFiles"
+      :selected="currentPreview"
+      @select="selectedPreview = $event"
+      @close="closePreview"
+    />
+  </div>
 </template>

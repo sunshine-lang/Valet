@@ -37,6 +37,15 @@ export interface WorkspaceFile {
   zone: 'uploads' | 'workspace' | 'outputs'
 }
 
+export interface WrittenFile {
+  path: string
+  name: string
+  content: string
+  encoding: string
+  truncated: boolean
+  binary: boolean
+}
+
 export type FeedbackReason =
   | 'misunderstood_question'
   | 'context_error'

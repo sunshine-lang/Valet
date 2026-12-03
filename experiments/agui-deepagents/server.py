@@ -17,6 +17,7 @@ from ag_ui_langgraph import LangGraphAgent
 from ag_ui_langgraph.utils import langchain_messages_to_agui
 from agent_api.agent.settings import AgentSettings
 from deepagents import create_deep_agent
+from deepagents.backends.utils import file_data_to_string
 from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
@@ -38,6 +39,96 @@ def now():
 
 def config(thread):
     return {"configurable": {"thread_id": thread}}
+
+
+PREVIEW_LIMIT = 20_000
+WRITE_TOOLS = frozenset({"write_file", "edit_file"})
+
+
+def _message_text(message):
+    content = getattr(message, "content", "")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict):
+                parts.append(str(part.get("text", "")))
+        return "".join(parts)
+    return ""
+
+
+def _failed_tool(message):
+    if getattr(message, "status", None) == "error":
+        return True
+    return _message_text(message).startswith("Error")
+
+
+def _file_preview(path, data):
+    encoding = data.get("encoding") or "utf-8"
+    binary = encoding == "base64"
+    truncated = False
+    content = ""
+    if not binary:
+        content = file_data_to_string(data)
+        if len(content) > PREVIEW_LIMIT:
+            content = content[:PREVIEW_LIMIT]
+            truncated = True
+    name = path.rstrip("/").rsplit("/", 1)[-1] or path
+    return {
+        "path": path,
+        "name": name,
+        "content": content,
+        "encoding": encoding,
+        "truncated": truncated,
+        "binary": binary,
+    }
+
+
+def files_written_in_turn(state, user_id):
+    """Files a turn successfully wrote or edited. None when that turn is absent."""
+    messages = list(state.values.get("messages") or [])
+    start = None
+    for index, message in enumerate(messages):
+        if getattr(message, "type", None) not in ("human", "user"):
+            continue
+        if user_id is None or getattr(message, "id", None) == user_id:
+            start = index
+            if user_id is not None:
+                break
+    if start is None:
+        return None
+    calls = {}
+    paths = []
+    for message in messages[start + 1 :]:
+        if getattr(message, "type", None) in ("human", "user"):
+            break
+        for call in getattr(message, "tool_calls", None) or []:
+            if call.get("name") not in WRITE_TOOLS:
+                continue
+            args = call.get("args") or {}
+            path = args.get("file_path") or args.get("path")
+            call_id = call.get("id")
+            if isinstance(path, str) and path and call_id:
+                calls[call_id] = path
+        call_id = getattr(message, "tool_call_id", None)
+        if (
+            getattr(message, "type", None) == "tool"
+            and call_id in calls
+            and not _failed_tool(message)
+        ):
+            path = calls[call_id]
+            if path not in paths:
+                paths.append(path)
+    stored = state.values.get("files") or {}
+    previews = []
+    for path in paths:
+        data = stored.get(path)
+        if isinstance(data, dict):
+            previews.append(_file_preview(path, data))
+    return previews
 
 
 @tool
@@ -381,6 +472,19 @@ def build_app(model, database=":memory:"):
                 )
             },
         }
+
+    @app.get("/api/agent/threads/{thread}/files")
+    async def thread_files(thread: str, user: str | None = None):
+        session = app.state.db.execute(
+            "SELECT id FROM threads WHERE id=?", (thread,)
+        ).fetchone()
+        if not session:
+            raise HTTPException(404, "会话不存在")
+        state = await app.state.graph.aget_state(config(thread))
+        files = files_written_in_turn(state, user)
+        if files is None:
+            raise HTTPException(404, "这一轮不存在")
+        return {"files": files}
 
     @app.get("/api/agent/runs")
     async def list_runs():

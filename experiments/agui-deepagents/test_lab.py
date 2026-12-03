@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 
-from server import build_app
+from server import PREVIEW_LIMIT, build_app, files_written_in_turn
 
 
 class ScriptedModel(FakeMessagesListChatModel):
@@ -322,6 +322,185 @@ class LabTests(unittest.TestCase):
                     [value],
                 )
                 self.assertEqual(len(snap["turns"]), 1)
+
+    def test_preview_keeps_saved_text_for_one_turn(self):
+        class Message:
+            def __init__(self, **kwargs):
+                self.__dict__.update(kwargs)
+
+        class State:
+            def __init__(self, values):
+                self.values = values
+
+        big = "字" * (PREVIEW_LIMIT + 5)
+        state = State(
+            {
+                "messages": [
+                    Message(id="old", type="human"),
+                    Message(
+                        type="ai",
+                        tool_calls=[
+                            {
+                                "id": "old-write",
+                                "name": "write_file",
+                                "args": {"file_path": "/notes/old.txt"},
+                            }
+                        ],
+                    ),
+                    Message(
+                        type="tool",
+                        tool_call_id="old-write",
+                        status="success",
+                        content="Updated file /notes/old.txt",
+                    ),
+                    Message(id="now", type="human"),
+                    Message(
+                        type="ai",
+                        tool_calls=[
+                            {
+                                "id": "big",
+                                "name": "write_file",
+                                "args": {"file_path": "/notes/big.txt"},
+                            },
+                            {
+                                "id": "bin",
+                                "name": "write_file",
+                                "args": {"file_path": "/notes/pic.bin"},
+                            },
+                            {
+                                "id": "bad",
+                                "name": "write_file",
+                                "args": {"file_path": "relative.txt"},
+                            },
+                            {
+                                "id": "read",
+                                "name": "read_file",
+                                "args": {"file_path": "/notes/old.txt"},
+                            },
+                        ],
+                    ),
+                    Message(type="tool", tool_call_id="big", status="success", content="ok"),
+                    Message(type="tool", tool_call_id="bin", status="success", content="ok"),
+                    Message(
+                        type="tool",
+                        tool_call_id="bad",
+                        status="error",
+                        content="Error: relative",
+                    ),
+                    Message(type="tool", tool_call_id="read", status="success", content="旧的"),
+                ],
+                "files": {
+                    "/notes/old.txt": {"content": "旧的", "encoding": "utf-8"},
+                    "/notes/big.txt": {"content": big, "encoding": "utf-8"},
+                    "/notes/pic.bin": {"content": "AAAA", "encoding": "base64"},
+                    "relative.txt": {"content": "hidden", "encoding": "utf-8"},
+                },
+            }
+        )
+        current = {item["path"]: item for item in files_written_in_turn(state, "now")}
+        self.assertEqual(set(current), {"/notes/big.txt", "/notes/pic.bin"})
+        self.assertTrue(current["/notes/big.txt"]["truncated"])
+        self.assertEqual(len(current["/notes/big.txt"]["content"]), PREVIEW_LIMIT)
+        self.assertTrue(current["/notes/pic.bin"]["binary"])
+        self.assertEqual(current["/notes/pic.bin"]["content"], "")
+        previous = files_written_in_turn(state, "old")
+        self.assertEqual([item["path"] for item in previous], ["/notes/old.txt"])
+        self.assertIsNone(files_written_in_turn(state, "missing"))
+
+    def test_written_file_preview_follows_the_saved_file(self):
+        model = ScriptedModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "old",
+                            "name": "write_file",
+                            "args": {"file_path": "/notes/old.txt", "content": "旧的"},
+                        }
+                    ],
+                ),
+                AIMessage(content="第一轮结束"),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "draft",
+                            "name": "write_file",
+                            "args": {
+                                "file_path": "/notes/preview.txt",
+                                "content": "第一版\n",
+                            },
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "edit",
+                            "name": "edit_file",
+                            "args": {
+                                "file_path": "/notes/preview.txt",
+                                "old_string": "第一版",
+                                "new_string": "第二版",
+                            },
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "bad",
+                            "name": "write_file",
+                            "args": {"file_path": "relative.txt", "content": "不要"},
+                        },
+                        {
+                            "id": "other",
+                            "name": "write_file",
+                            "args": {"file_path": "/notes/other.md", "content": "另一份"},
+                        },
+                    ],
+                ),
+                AIMessage(content="第二轮结束"),
+            ]
+        )
+        with TestClient(build_app(model)) as client:
+            self.events(
+                client,
+                "files-a",
+                [{"id": "u1", "role": "user", "content": "先写旧文件"}],
+            )
+            self.events(
+                client,
+                "files-a",
+                [{"id": "u2", "role": "user", "content": "再改预览"}],
+            )
+            first = client.get("/api/agent/threads/files-a/files", params={"user": "u1"})
+            second = client.get("/api/agent/threads/files-a/files", params={"user": "u2"})
+            latest = client.get("/api/agent/threads/files-a/files")
+            missing = client.get(
+                "/api/agent/threads/files-a/files", params={"user": "nope"}
+            )
+            other = client.get("/api/agent/threads/files-b/files")
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(
+            [(item["path"], item["content"]) for item in first.json()["files"]],
+            [("/notes/old.txt", "旧的")],
+        )
+        self.assertEqual(second.status_code, 200, second.text)
+        saved = {item["path"]: item for item in second.json()["files"]}
+        self.assertEqual(set(saved), {"/notes/preview.txt", "/notes/other.md"})
+        self.assertEqual(saved["/notes/preview.txt"]["content"], "第二版\n")
+        self.assertEqual(saved["/notes/other.md"]["content"], "另一份")
+        self.assertFalse(saved["/notes/preview.txt"]["truncated"])
+        self.assertEqual(
+            [item["path"] for item in latest.json()["files"]],
+            [item["path"] for item in second.json()["files"]],
+        )
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(other.status_code, 404)
 
     def test_chat_and_readonly_tool(self):
         model = ScriptedModel(

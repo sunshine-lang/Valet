@@ -12,6 +12,7 @@ import type {
   ToolInfo,
   Usage,
   WorkspaceFile,
+  WrittenFile,
 } from './types'
 
 export class ApiError extends Error {
@@ -140,6 +141,9 @@ export const api = {
     }),
   listFiles: (sessionId: string) => directThread(sessionId) ? Promise.resolve({ files: [] as WorkspaceFile[] }) :
     request<{ files: WorkspaceFile[] }>(`/api/sessions/${sessionId}/files`),
+  writtenFiles: (sessionId: string, userId: string) => directThread(sessionId)
+    ? agentRequest<{ files: WrittenFile[] }>(`/threads/${encodeURIComponent(sessionId)}/files?user=${encodeURIComponent(userId)}`)
+    : Promise.resolve({ files: [] as WrittenFile[] }),
   confirm: (
     runId: string,
     toolCallId: string,
