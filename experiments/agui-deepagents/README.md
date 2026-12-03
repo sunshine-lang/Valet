@@ -1,6 +1,6 @@
 # Valet · AG-UI 实验页
 
-独立的 Vue 页面使用 CopilotKit 的 `CopilotChat`，通过 AG-UI 的 `HttpAgent` 连接 Python/FastAPI。后端使用官方 LangGraph AG-UI 适配器运行 Deep Agents。两个进程均只监听本机，独立于 Valet 主应用。
+实验页使用原来的 Valet 对话壳。浏览器通过 AG-UI 连接本目录的 FastAPI，由官方 LangGraph 适配器运行 Deep Agents。对话、模型和技能都不经过主后端 `services/agent-api`。
 
 ## 运行
 

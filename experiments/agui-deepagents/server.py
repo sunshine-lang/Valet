@@ -15,7 +15,8 @@ from ag_ui.core import RunAgentInput
 from ag_ui.encoder import EventEncoder
 from ag_ui_langgraph import LangGraphAgent
 from ag_ui_langgraph.utils import langchain_messages_to_agui
-from agent_api.agent.settings import AgentSettings
+from lab_config import LabSettings
+from local_skills import list_skills, select_skills
 from deepagents import create_deep_agent
 from deepagents.backends.utils import file_data_to_string
 from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
@@ -34,7 +35,6 @@ from mentions import (
     workspace_listing,
     workspace_root,
 )
-from network_tools import NETWORK_TOOLS
 from runtime_policy import CallEvidence, RuntimeSettings, TurnDate, TurnPolicy
 
 load_dotenv()
@@ -315,7 +315,7 @@ def build_app(model, database=":memory:"):
 
         try:
             async with AsyncSqliteSaver.from_conn_string(str(database)) as saver:
-                custom_tools = [double_number, save_note, *NETWORK_TOOLS]
+                custom_tools = [double_number, save_note]
                 graph = create_deep_agent(
                     model=model,
                     tools=custom_tools,
@@ -435,7 +435,7 @@ def build_app(model, database=":memory:"):
         }
 
     @app.put("/api/agent/config")
-    async def write_config(body: AgentSettings):
+    async def write_config(body: LabSettings):
         async with transaction(app.state.db):
             app.state.settings.save(body, now())
         return await read_config()
@@ -461,8 +461,19 @@ def build_app(model, database=":memory:"):
     async def providers():
         return app.state.settings.providers()
 
+    @app.get("/api/agent/skills")
+    async def skills():
+        return {"skills": [{key: item[key] for key in ("name", "title", "description", "source", "installed")} for item in list_skills()]}
+
+    @app.get("/api/agent/skills/{name}")
+    async def skill(name: str):
+        found = next((item for item in list_skills() if item["name"] == name), None)
+        if found is None:
+            raise HTTPException(404, "技能不存在")
+        return found
+
     @app.post("/api/agent/model-test")
-    async def test_connection(body: AgentSettings):
+    async def test_connection(body: LabSettings):
         try:
             await app.state.settings.make_model(body).ainvoke("Reply OK.")
         except HTTPException:
@@ -872,7 +883,7 @@ def build_app(model, database=":memory:"):
             stamp = now()
             zone = (
                 request.headers.get("X-Valet-Time-Zone")
-                or settings.env.display_timezone
+                or "Asia/Shanghai"
             )
             checkpoint_before = None
             turn_stamp = stamp
@@ -881,7 +892,7 @@ def build_app(model, database=":memory:"):
                     "SELECT started_at FROM turns WHERE id=?", (turn,)
                 ).fetchone()[0]
                 zone = (
-                    settings.env.display_timezone
+                    "Asia/Shanghai"
                 )  # Older checkpoints have no browser timezone.
                 saved = db.execute(
                     "SELECT config,skills FROM turn_policy WHERE turn=?", (turn,)
@@ -892,7 +903,7 @@ def build_app(model, database=":memory:"):
                 if saved:
                     stored_config = json.loads(saved["config"])
                     zone = stored_config.get("time_zone", zone)
-                    cfg = AgentSettings.model_validate(stored_config)
+                    cfg = LabSettings.model_validate(stored_config)
                     skills = json.loads(saved["skills"])
                     relative = stored_config.get("workspace") or ""
                     directory = resolve_workspace(relative, ceiling)
@@ -908,7 +919,7 @@ def build_app(model, database=":memory:"):
                 props = body.forwarded_props or {}
                 if not isinstance(props, dict):
                     raise HTTPException(422, "本轮选项必须是对象")
-                skills = await settings.select_skills(props.get("skills", []))
+                skills = select_skills(props.get("skills", []))
                 chosen = props.get("workspace", None)
                 if chosen is None:
                     saved_workspace = db.execute(

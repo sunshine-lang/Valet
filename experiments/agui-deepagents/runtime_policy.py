@@ -1,6 +1,5 @@
 """The configuration shared by Valet's settings UI and each Deep Agents turn."""
 
-import hashlib
 import json
 import os
 import re
@@ -8,15 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import httpx
-from agent_api.agent.settings import AgentSettings, normalize_api_base
-from agent_api.config import Settings
-from agent_api.llm.providers import provider_payload, resolve_credentials
-from agent_api.skills import (
-    find_in_catalog,
-    resolve_skills_dir,
-    resolve_user_skills_dir,
-)
+from lab_config import PROVIDERS, LabSettings, normalize_api_base, provider_row
 from deepagents.middleware._utils import append_to_system_message
 from fastapi import HTTPException
 from langchain.agents.middleware import AgentMiddleware
@@ -233,21 +224,16 @@ class CallEvidence(AsyncCallbackHandler):
 class RuntimeSettings:
     def __init__(self, db, model, names):
         self.db = db
-        self.env = Settings()
         self.base_model = model
-        self.lab_key = os.getenv("LAB_MODEL_API_KEY") or ""
+        self.lab_key = os.getenv("LAB_MODEL_API_KEY") or os.getenv("SILICONFLOW_API_KEY") or ""
         self.base_url = normalize_api_base(
-            os.getenv("LAB_MODEL_BASE_URL") or self.env.dashscope_base_url
+            os.getenv("LAB_MODEL_BASE_URL") or "https://api.siliconflow.cn/v1"
         )
         if "siliconflow." in self.base_url:
             provider = "siliconflow"
-            if not self.lab_key:
-                self.lab_key = os.getenv("SILICONFLOW_API_KEY") or self.env.siliconflow_api_key
-        elif self.base_url == normalize_api_base(self.env.dashscope_base_url):
-            provider = "dashscope"
         else:
             provider = "custom"
-        self.defaults = AgentSettings(
+        self.defaults = LabSettings(
             provider=provider,
             api_base=self.base_url,
             model=getattr(model, "model_name", None) or "test",
@@ -262,19 +248,16 @@ class RuntimeSettings:
             "SELECT data FROM runtime_settings WHERE id=1"
         ).fetchone()
         return (
-            AgentSettings.model_validate_json(saved["data"])
+            LabSettings.model_validate_json(saved["data"])
             if saved
             else self.defaults.model_copy(deep=True)
         )
 
     def endpoint(self, settings):
-        _, base = resolve_credentials(
-            provider=settings.provider,
-            api_base=settings.api_base,
-            api_key="",
-            settings=self.env,
-        )
-        return base.rstrip("/")
+        if settings.api_base:
+            return normalize_api_base(settings.api_base)
+        row = provider_row(settings.provider)
+        return (row["base_url"] if row else "").rstrip("/")
 
     def credentials(self, settings):
         base = self.endpoint(settings)
@@ -289,12 +272,6 @@ class RuntimeSettings:
             and base == self.base_url
         ):
             key = self.lab_key
-        if not key:
-            env_key, trusted_base = resolve_credentials(
-                provider=settings.provider, api_base="", api_key="", settings=self.env
-            )
-            if base == trusted_base.rstrip("/"):
-                key = env_key
         return key, base
 
     def save(self, settings, stamp):
@@ -322,25 +299,32 @@ class RuntimeSettings:
         return result
 
     def providers(self):
-        rows = provider_payload(self.env)
-        for row in rows:
+        rows = []
+        for row in PROVIDERS:
+            models = [dict(item) for item in row["models"]]
             if row["id"] == self.defaults.provider:
-                row["env_key_set"] |= bool(self.lab_key)
-                names = [self.defaults.model]
-                if row["id"] == "dashscope":
-                    names.extend(["qwen-plus", "qwen-flash"])
-                existing = {m["id"] for m in row["models"]}
-                for name in dict.fromkeys(names):
-                    if name not in existing:
-                        row["models"].append(
-                            {
-                                "id": name,
-                                "label": name,
-                                "description": "",
-                                "tools": True,
-                                "image": False,
-                            }
-                        )
+                existing = {item["id"] for item in models}
+                if self.defaults.model not in existing:
+                    models.append(
+                        {
+                            "id": self.defaults.model,
+                            "label": self.defaults.model,
+                            "description": "",
+                            "tools": True,
+                            "image": False,
+                        }
+                    )
+            rows.append(
+                {
+                    "id": row["id"],
+                    "name": row["name"],
+                    "base_url": row["base_url"],
+                    "docs_url": row["docs_url"],
+                    "env_key": row["env_key"],
+                    "env_key_set": bool(self.lab_key) and row["id"] == "siliconflow",
+                    "models": models,
+                }
+            )
         return rows
 
     def make_model(self, settings):
@@ -359,46 +343,3 @@ class RuntimeSettings:
             max_retries=1,
             timeout=60,
         )
-
-    async def select_skills(self, names):
-        if (
-            not isinstance(names, list)
-            or len(names) > 32
-            or not all(
-                isinstance(n, str)
-                and len(n) <= 64
-                and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", n)
-                for n in names
-            )
-        ):
-            raise HTTPException(422, "无效的本轮技能名称")
-        chosen = []
-        for name in dict.fromkeys(names):
-            skill = find_in_catalog(
-                resolve_skills_dir(self.env), resolve_user_skills_dir(self.env), name
-            )
-            if skill is None:
-                raise HTTPException(422, f"技能不存在：{name}")
-            if skill.source == "market":
-                async with httpx.AsyncClient(timeout=4, trust_env=False) as client:
-                    try:
-                        response = await client.get(
-                            os.getenv("LAB_VALET_API", "http://127.0.0.1:8000").rstrip(
-                                "/"
-                            )
-                            + "/api/skills/"
-                            + name
-                        )
-                        response.raise_for_status()
-                    except httpx.HTTPError as exc:
-                        raise HTTPException(503, "无法核对市场技能安装状态") from exc
-                if not response.json().get("installed"):
-                    raise HTTPException(422, f"技能尚未安装：{name}")
-            chosen.append(
-                {
-                    "name": name,
-                    "body": skill.body,
-                    "sha256": hashlib.sha256(skill.body.encode()).hexdigest(),
-                }
-            )
-        return chosen

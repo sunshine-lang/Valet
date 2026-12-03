@@ -98,12 +98,9 @@ export const api = {
     setup_message: string | null
   }>(directMode ? '/api/agent/health' : '/api/health'),
 
-  listSessions: async () => {
-    const legacy = request<ChatSession[]>('/api/sessions')
-    if (!directMode) return legacy
-    const [direct, previous] = await Promise.all([agentRequest<ChatSession[]>('/threads'), legacy.catch(() => [])])
-    return [...direct, ...previous].sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-  },
+  listSessions: () => directMode
+    ? agentRequest<ChatSession[]>('/threads')
+    : request<ChatSession[]>('/api/sessions'),
   createSession: () => request<ChatSession>(directMode ? '/api/agent/threads' : '/api/sessions', { method: 'POST' }),
   getSession: (id: string) => request<SessionDetail>(`/api/sessions/${id}`),
   deleteSession: (id: string) => request<void>(directThread(id) ? `/api/agent/threads/${id}` : `/api/sessions/${id}`, { method: 'DELETE' }),
@@ -126,19 +123,26 @@ export const api = {
       { content, attachments, skills, permission_mode: permissionMode },
       onEvent,
     ),
-  listSkills: () => request<{ skills: SkillInfo[] }>('/api/skills'),
-  getSkill: (name: string) => request<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`),
-  importSkill: (filename: string, dataBase64: string, install = true) =>
-    request<{ name: string; title: string; installed: boolean }>('/api/skills/import', {
+  listSkills: () => directMode
+    ? agentRequest<{ skills: SkillInfo[] }>('/skills')
+    : request<{ skills: SkillInfo[] }>('/api/skills'),
+  getSkill: (name: string) => directMode
+    ? agentRequest<SkillDetail>(`/skills/${encodeURIComponent(name)}`)
+    : request<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`),
+  importSkill: (filename: string, dataBase64: string, install = true) => directMode
+    ? Promise.reject(new ApiError(404, '实验里的技能放在 skills 目录，由 Deep Agents 读取。'))
+    : request<{ name: string; title: string; installed: boolean }>('/api/skills/import', {
       method: 'POST',
       body: JSON.stringify({ filename, data_base64: dataBase64, install }),
     }),
-  installSkill: (name: string) =>
-    request<{ installed: string[] }>(`/api/skills/${encodeURIComponent(name)}/install`, {
+  installSkill: (name: string) => directMode
+    ? Promise.reject(new ApiError(404, '实验里的技能放在 skills 目录，由 Deep Agents 读取。'))
+    : request<{ installed: string[] }>(`/api/skills/${encodeURIComponent(name)}/install`, {
       method: 'POST',
     }),
-  removeSkill: (name: string) =>
-    request<{ removed: string }>(`/api/skills/${encodeURIComponent(name)}/remove`, {
+  removeSkill: (name: string) => directMode
+    ? Promise.reject(new ApiError(404, '实验里的技能放在 skills 目录，由 Deep Agents 读取。'))
+    : request<{ removed: string }>(`/api/skills/${encodeURIComponent(name)}/remove`, {
       method: 'POST',
     }),
   listFiles: (sessionId: string) => directThread(sessionId) ? Promise.resolve({ files: [] as WorkspaceFile[] }) :
@@ -188,13 +192,22 @@ export const api = {
     }),
   listTools: () => request<ToolInfo[]>(directMode ? '/api/agent/tools' : '/api/tools'),
   listProviders: () => request<ProviderInfo[]>(directMode ? '/api/agent/providers' : '/api/providers'),
-  usageToday: () => request<Usage>('/api/usage/today'),
-  listSchedules: () => request<ScheduledTask[]>('/api/schedules'),
-  createSchedule: (body: Omit<ScheduledTask, 'id' | 'next_run_at' | 'last_run_at' | 'last_session_id' | 'created_at'>) =>
-    request<ScheduledTask>('/api/schedules', { method: 'POST', body: JSON.stringify(body) }),
+  usageToday: () => directMode
+    ? Promise.resolve({ runs: 0, input_tokens: 0, output_tokens: 0, cost_cny: 0 } satisfies Usage)
+    : request<Usage>('/api/usage/today'),
+  listSchedules: () => directMode
+    ? Promise.resolve([] as ScheduledTask[])
+    : request<ScheduledTask[]>('/api/schedules'),
+  createSchedule: (body: Omit<ScheduledTask, 'id' | 'next_run_at' | 'last_run_at' | 'last_session_id' | 'created_at'>) => directMode
+    ? Promise.reject(new ApiError(404, '实验分支没有定时任务。'))
+    : request<ScheduledTask>('/api/schedules', { method: 'POST', body: JSON.stringify(body) }),
   updateSchedule: (
     id: string,
     body: Omit<ScheduledTask, 'id' | 'next_run_at' | 'last_run_at' | 'last_session_id' | 'created_at'>,
-  ) => request<ScheduledTask>(`/api/schedules/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  deleteSchedule: (id: string) => request<void>(`/api/schedules/${id}`, { method: 'DELETE' }),
+  ) => directMode
+    ? Promise.reject(new ApiError(404, '实验分支没有定时任务。'))
+    : request<ScheduledTask>(`/api/schedules/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteSchedule: (id: string) => directMode
+    ? Promise.reject(new ApiError(404, '实验分支没有定时任务。'))
+    : request<void>(`/api/schedules/${id}`, { method: 'DELETE' }),
 }
