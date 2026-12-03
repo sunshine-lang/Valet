@@ -272,6 +272,20 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         models=(_m("accounts/fireworks/models/llama-v3p3-70b-instruct", "Llama 3.3 70B"),),
     ),
     ProviderSpec(
+        id="siliconflow",
+        name="硅基流动",
+        base_url="https://api.siliconflow.cn/v1",
+        docs_url="https://cloud.siliconflow.cn/account/ak",
+        env_attr="siliconflow_api_key",
+        env_key="SILICONFLOW_API_KEY",
+        reasoning="none",
+        models=(
+            _m("Qwen/Qwen2.5-7B-Instruct", "Qwen2.5 7B", "支持工具调用"),
+            _m("Qwen/Qwen2.5-72B-Instruct", "Qwen2.5 72B", "支持工具调用"),
+            _m("deepseek-ai/DeepSeek-V3", "DeepSeek V3", "支持工具调用"),
+        ),
+    ),
+    ProviderSpec(
         id="custom",
         name="自定义",
         base_url="",

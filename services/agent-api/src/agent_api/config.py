@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     cerebras_api_key: str = ""
     together_api_key: str = ""
     fireworks_api_key: str = ""
+    siliconflow_api_key: str = ""
     bocha_api_key: str = ""
     tavily_api_key: str = ""
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"

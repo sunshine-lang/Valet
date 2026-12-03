@@ -209,11 +209,14 @@ class RuntimeSettings:
         self.base_url = normalize_api_base(
             os.getenv("LAB_MODEL_BASE_URL") or self.env.dashscope_base_url
         )
-        provider = (
-            "dashscope"
-            if self.base_url == normalize_api_base(self.env.dashscope_base_url)
-            else "custom"
-        )
+        if "siliconflow." in self.base_url:
+            provider = "siliconflow"
+            if not self.lab_key:
+                self.lab_key = os.getenv("SILICONFLOW_API_KEY") or self.env.siliconflow_api_key
+        elif self.base_url == normalize_api_base(self.env.dashscope_base_url):
+            provider = "dashscope"
+        else:
+            provider = "custom"
         self.defaults = AgentSettings(
             provider=provider,
             api_base=self.base_url,

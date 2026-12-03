@@ -664,7 +664,15 @@ def build_app(model, database=":memory:"):
 
 
 def create_app():
-    key = os.getenv("LAB_MODEL_API_KEY") or os.getenv("DASHSCOPE_API_KEY")
+    base_url = os.getenv(
+        "LAB_MODEL_BASE_URL",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    )
+    key = os.getenv("LAB_MODEL_API_KEY") or ""
+    if not key and "siliconflow." in base_url:
+        key = os.getenv("SILICONFLOW_API_KEY") or ""
+    if not key:
+        key = os.getenv("DASHSCOPE_API_KEY") or ""
     # The settings page can supply credentials after startup.
     database = Path(
         os.getenv("LAB_STATE_DB", Path(__file__).parent / ".valet" / "agent.sqlite3")
@@ -674,10 +682,7 @@ def create_app():
         ChatOpenAI(
             model=os.getenv("LAB_MODEL", "qwen-plus"),
             api_key=key or "not-configured",
-            base_url=os.getenv(
-                "LAB_MODEL_BASE_URL",
-                "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            ),
+            base_url=base_url,
             streaming=True,
             max_retries=1,
             timeout=60,
