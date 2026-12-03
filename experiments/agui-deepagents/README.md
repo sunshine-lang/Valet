@@ -41,15 +41,14 @@ npm run dev
 | 输入 | 应观察到的结果 |
 | --- | --- |
 | 请只回复“连接成功” | 聊天区显示模型回复 |
-| 请用 double_number 把 21 翻倍 | 后端工具返回 42，助手据此回答 |
-| 保存便签：明天检查构建 | 出现待保存内容，点击批准后写入本次会话的内存 |
-| 保存便签：这个操作要拒绝 | 点击拒绝后，后端跳过工具，模型收到拒绝结果 |
+| 请把「明天检查构建」写到 notes/plan.txt | 出现待写入内容，点击批准后文件出现在所选目录 |
+| 请把「不要写」写到 notes/skip.txt | 点击拒绝后，目录里没有这个文件 |
 
-审批使用 Deep Agents 的 `interrupt_on`。页面通过 AG-UI 的 interrupt ID 恢复同一次等待，并将决定传给后端。服务将 LangGraph 检查点、审批关联和便签存入本实验目录的 `.valet/agent.sqlite3`。可用 `LAB_STATE_DB` 指定绝对路径。单进程启动；独立示例页面刷新会创建临时聊天，原聊天页的会话 URL 支持刷新恢复。实验仅供本机单用户使用。
+审批使用 Deep Agents 的 `interrupt_on`。默认会在写文件、改文件和删除前停下来。页面通过 AG-UI 的 interrupt ID 恢复同一次等待，并将决定传给后端。服务将 LangGraph 检查点和审批关联存入本实验目录的 `.valet/agent.sqlite3`。可用 `LAB_STATE_DB` 指定绝对路径。单进程启动；独立示例页面刷新会创建临时聊天，原聊天页的会话 URL 支持刷新恢复。实验仅供本机单用户使用。
 
 ## 验证
 
-`uv run --locked python -m unittest -v test_lab` 启动真实 HTTP 适配器和 Deep Agents，在审批用例中用临时 SQLite 文件重建应用，使用脚本模型验证聊天、翻倍、批准前零写入、批准保存和拒绝零写入。生产构建使用 `cd web && npm run build`。浏览器中的真实模型验收使用上表的四个输入。
+`uv run --locked python -m unittest -v test_lab` 启动真实 HTTP 适配器和 Deep Agents，在审批用例中用临时 SQLite 文件重建应用，使用脚本模型验证聊天、读取文件、批准前零写入、批准写入和拒绝零写入。生产构建使用 `cd web && npm run build`。浏览器中的真实模型验收使用上表的三个输入。
 
 ## 用 Valet 原聊天页访问实验后端
 
@@ -71,13 +70,7 @@ pnpm dev:agui
 
 打开 <http://127.0.0.1:5312/> 并新建聊天。这个地址使用原来的 Valet 对话页。密钥在启动 8311 之前写入本目录的 `.env`，主界面不显示配置提示。Vue 通过 AG-UI HttpAgent 向 `POST /api/agent` 发请求，本机 Vite 将这条路径原样代理到 8311。新聊天 URL 中的 `ag-…` 就是 Deep Agents 的 threadId。每次发送和恢复审批各有独立 runId。刷新时，页面从 8311 读取已保存的消息和审批；旧 Valet 会话可继续查阅。在原页面的模型菜单、工具设置和技能选择器中配置运行；本实验仍仅支持文本输入。
 
-在同一聊天里先给模型一个暗号，再让它复述或使用上轮信息调用工具。要求保存一条便签，出现审批卡后刷新，然后停止并用原命令、同一数据库重启 8311。再打开相同聊天 URL，批准或拒绝。已消费的 interruptId 再次提交应返回 HTTP 409。检查工具实际调用次数可在实验目录运行：
-
-```sh
-sqlite3 .valet/agent.sqlite3 'select thread, call_id, text, invocations from notes;'
-```
-
-批准应新增一条便签且 `invocations = 1`；拒绝的工具调用应无记录。重复写入会增加调用计数，即使便签唯一键阻止重复行。
+在同一聊天里先给模型一个暗号，再让它复述或使用上轮信息调用工具。要求把一句话写进所选目录里的文件，出现审批卡后刷新，然后停止并用原命令、同一数据库重启 8311。再打开相同聊天 URL，批准或拒绝。已消费的 interruptId 再次提交应返回 HTTP 409。批准后文件应出现在所选目录；拒绝后该文件不应出现。
 
 ### 真实模型验收记录
 
@@ -105,7 +98,7 @@ sqlite3 .valet/agent.sqlite3 'select thread, call_id, text, invocations from not
 | 操作 | 已核对的结果 |
 | --- | --- |
 | 同一聊天由 `qwen-plus` 改为 `qwen-flash` | 两次相同输入的请求模型和供应商回报模型分别匹配菜单选择 |
-| 关闭、重新启用 `double_number`，两次均要求将 21 翻倍 | 关闭时请求中未提供该工具且零次调用；开启后收到工具结果 42 |
+| 关闭、重新启用 `write_file`，两次均要求写入文件 | 关闭时请求中未提供该工具且零次调用；开启后出现审批，批准后文件写到所选目录 |
 | 在两个新聊天里用相同文字整理进度，分别不选和点选内置 `write-output` | 未选时直接回复文字；选中时能在模型请求中核对到技能正文，随后实际调用 `write_file`，收到 `Updated file /outputs/progress_summary.txt` |
 
 断言另覆盖工具被关闭时的强制调用、未知技能被拒绝、上一轮选中的技能在下一轮不再注入，以及暂停后修改设置并重启仍能用原审批恢复。

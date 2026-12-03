@@ -12,7 +12,6 @@ const open = ref(false)
 const actions: Record<string, string> = {
   read_file: '查看文件', write_file: '写入文件', edit_file: '修改文件', str_replace: '修改文件',
   ls: '查看目录', glob: '查找文件', grep: '搜索文件内容', web_fetch: '读取网页', web_search: '联网搜索',
-  double_number: '计算翻倍', save_note: '保存便签',
 }
 const args = computed(() => parseJson(props.call.arguments))
 const target = computed(() => {
@@ -28,8 +27,6 @@ const target = computed(() => {
     }
     return value
   }
-  if (props.call.name === 'double_number' && typeof a.number === 'number') return String(a.number)
-  if (props.call.name === 'save_note' && typeof a.text === 'string') return a.text
   return ''
 })
 const icon = computed(() => {

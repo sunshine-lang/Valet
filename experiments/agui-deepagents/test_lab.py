@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import sqlite3
 import tempfile
 import threading
 import unittest
@@ -108,8 +107,11 @@ class LabTests(unittest.TestCase):
                             tool_calls=[
                                 {
                                     "id": "save1",
-                                    "name": "save_note",
-                                    "args": {"text": "example"},
+                                    "name": "write_file",
+                                    "args": {
+                                        "file_path": f"/{decision}.txt",
+                                        "content": "example",
+                                    },
                                 }
                             ],
                         )
@@ -120,7 +122,7 @@ class LabTests(unittest.TestCase):
                     paused = self.events(
                         client,
                         thread,
-                        [{"id": "user1", "role": "user", "content": "请保存便签"}],
+                        [{"id": "user1", "role": "user", "content": "请写入文件"}],
                     )
                     (interrupt,) = paused[-1]["outcome"]["interrupts"]
                     # An already-paused run must keep the tool and model selected at admission.
@@ -129,10 +131,8 @@ class LabTests(unittest.TestCase):
                     self.assertEqual(
                         client.put("/api/agent/config", json=cfg).status_code, 200
                     )
-                with sqlite3.connect(db) as verifier:
-                    self.assertEqual(
-                        verifier.execute("SELECT count(*) FROM notes").fetchone()[0], 0
-                    )
+                target = Path(os.environ["LAB_WORKSPACE"]) / f"{decision}.txt"
+                self.assertFalse(target.exists())
                 # A fresh graph, checkpointer, DB connection and app recover the same interrupt.
                 with TestClient(
                     build_app(ScriptedModel(responses=[AIMessage(content="done")]), db)
@@ -146,7 +146,7 @@ class LabTests(unittest.TestCase):
                         [],
                     )
                     self.assertIn(
-                        "save_note",
+                        "write_file",
                         restored["turns"][0]["config_snapshot"]["enabled_tools"],
                     )
                     self.assertNotEqual(
@@ -188,13 +188,10 @@ class LabTests(unittest.TestCase):
                     self.assertEqual(
                         client.get("/api/agent/threads/" + thread).json()["pending"], []
                     )
-                with sqlite3.connect(db) as verifier:
-                    receipts = verifier.execute(
-                        "SELECT text,invocations FROM notes WHERE thread=?", (thread,)
-                    ).fetchall()
-                    self.assertEqual(
-                        receipts, [("example", 1)] if decision == "approve" else []
-                    )
+                if decision == "approve":
+                    self.assertEqual(target.read_text(encoding="utf-8"), "example")
+                else:
+                    self.assertFalse(target.exists())
 
     def test_saved_key_is_bound_to_provider_and_endpoint(self):
         with TestClient(build_app(ScriptedModel(responses=[]))) as client:
@@ -234,6 +231,7 @@ class LabTests(unittest.TestCase):
                 client,
                 "secret-file",
                 [{"id": "u", "role": "user", "content": "写密钥"}],
+                forwardedProps={"permission": "full"},
             )
             self.assertFalse((Path(os.environ["LAB_WORKSPACE"]) / ".env").exists())
 
@@ -268,7 +266,8 @@ class LabTests(unittest.TestCase):
         with TestClient(build_app(model)) as client:
             names = {item["name"] for item in client.get("/api/agent/tools").json()}
             self.assertIn("write_file", names)
-            self.assertIn("save_note", names)
+            self.assertNotIn("save_note", names)
+            self.assertNotIn("double_number", names)
             self.assertNotIn("web_search", names)
             self.assertNotIn("web_fetch", names)
             skills = client.get("/api/agent/skills").json()["skills"]
@@ -551,11 +550,13 @@ class LabTests(unittest.TestCase):
                 client,
                 "files-a",
                 [{"id": "u1", "role": "user", "content": "先写旧文件"}],
+                forwardedProps={"permission": "full"},
             )
             self.events(
                 client,
                 "files-a",
                 [{"id": "u2", "role": "user", "content": "再改预览"}],
+                forwardedProps={"permission": "full"},
             )
             first = client.get("/api/agent/threads/files-a/files", params={"user": "u1"})
             second = client.get("/api/agent/threads/files-a/files", params={"user": "u2"})
@@ -633,6 +634,7 @@ class LabTests(unittest.TestCase):
                     client,
                     "mention-thread",
                     [{"id": "u1", "role": "user", "content": "先写一份"}],
+                    forwardedProps={"permission": "full"},
                 )
                 named = client.get(
                     "/api/agent/workspace",
@@ -787,11 +789,13 @@ class LabTests(unittest.TestCase):
                 client,
                 "undo-thread",
                 [{"id": "u1", "role": "user", "content": "写第一份"}],
+                forwardedProps={"permission": "full"},
             )
             self.events(
                 client,
                 "undo-thread",
                 [{"id": "u2", "role": "user", "content": "写第二份"}],
+                forwardedProps={"permission": "full"},
             )
             snap = client.get("/api/agent/threads/undo-thread").json()
             first, second = snap["turns"][0]["id"], snap["turns"][1]["id"]
@@ -840,7 +844,7 @@ class LabTests(unittest.TestCase):
             )
             self.assertEqual(blocked.status_code, 409)
 
-    def test_undo_removes_a_note_saved_during_the_turn(self):
+    def test_undo_removes_a_file_written_during_the_turn(self):
         model = ScriptedModel(
             responses=[
                 AIMessage(
@@ -848,14 +852,15 @@ class LabTests(unittest.TestCase):
                     tool_calls=[
                         {
                             "id": "save1",
-                            "name": "save_note",
-                            "args": {"text": "记一下"},
+                            "name": "write_file",
+                            "args": {"file_path": "/scratch.txt", "content": "记一下"},
                         }
                     ],
                 ),
                 AIMessage(content="已保存"),
             ]
         )
+        written = Path(os.environ["LAB_WORKSPACE"]) / "scratch.txt"
         with tempfile.TemporaryDirectory() as folder:
             db = Path(folder) / "agent.db"
             with TestClient(build_app(model, db)) as client:
@@ -877,16 +882,11 @@ class LabTests(unittest.TestCase):
                         }
                     ],
                 )
-                with sqlite3.connect(db) as verifier:
-                    self.assertEqual(
-                        verifier.execute("SELECT text FROM notes").fetchone()[0],
-                        "记一下",
-                    )
+                self.assertEqual(written.read_text(encoding="utf-8"), "记一下")
                 turn = client.get("/api/agent/threads/note-undo").json()["turns"][0]["id"]
                 undone = client.post(f"/api/agent/runs/{turn}/undo")
                 self.assertEqual(undone.status_code, 200, undone.text)
-            with sqlite3.connect(db) as verifier:
-                self.assertIsNone(verifier.execute("SELECT text FROM notes").fetchone())
+                self.assertFalse(written.exists())
 
     def test_cancelled_turn_continues_from_the_pending_node(self):
         arrived = threading.Semaphore(0)
@@ -978,13 +978,15 @@ class LabTests(unittest.TestCase):
             )
 
     def test_chat_and_readonly_tool(self):
+        marker = Path(os.environ["LAB_WORKSPACE"]) / "marker.txt"
+        marker.write_text("42\n", encoding="utf-8")
         model = ScriptedModel(
             responses=[
                 AIMessage(content="你好"),
                 AIMessage(
                     content="",
                     tool_calls=[
-                        {"id": "read1", "name": "double_number", "args": {"number": 21}}
+                        {"id": "read1", "name": "read_file", "args": {"file_path": "/marker.txt"}}
                     ],
                 ),
                 AIMessage(content="42"),
@@ -1005,4 +1007,4 @@ class LabTests(unittest.TestCase):
                 client, thread, [{"id": "b", "role": "user", "content": "翻倍"}]
             )
             outputs = [e for e in second if e["type"] == "TOOL_CALL_RESULT"]
-            self.assertTrue(any(e["content"] == "42" for e in outputs), outputs)
+            self.assertTrue(any("42" in e.get("content", "") for e in outputs), outputs)

@@ -22,18 +22,13 @@ function textArg(key: string) {
 }
 
 const summary = computed(() => {
-  const args = props.pending.arguments ?? {}
   const name = props.pending.tool_name
-  if (name === 'save_note' && textArg('text')) return `将保存便签：${textArg('text')}`
   const command = textArg('command') || textArg('cmd')
   if (command) return `将运行命令：${command}`
   const path = textArg('path') || textArg('file_path') || textArg('target')
+  if (path && name === 'delete') return `将删除：${path}`
   if (path && /write|edit|replace|str_replace|create/.test(name)) return `将写入：${path}`
   if (path) return `将访问：${path}`
-  if (name === 'double_number') {
-    const number = args.number ?? args.n
-    if (number != null) return `将把 ${number} 翻倍`
-  }
   return props.pending.reason || `${sessions.agentName} 想调用 ${name}`
 })
 

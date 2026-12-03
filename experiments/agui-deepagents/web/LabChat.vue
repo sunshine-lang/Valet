@@ -20,7 +20,7 @@ async function decide(interrupt, requests, type) {
 </script>
 <template>
   <main>
-    <header><h1>Agent 实验</h1><p>试试「把 21 翻倍」，或「保存便签：明天检查构建」。保存前会请你确认。</p></header>
+    <header><h1>Agent 实验</h1><p>试试「把明天检查构建写到 notes/plan.txt」。写入前会请你确认。</p></header>
     <section v-for="item in slotProps?.interrupts ?? []" :key="item.id" class="approval" aria-label="工具审批">
       <strong>确认以下操作？</strong>
       <div v-for="(action, index) in item.metadata.langgraph.raw.action_requests" :key="index">

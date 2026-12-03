@@ -8,7 +8,6 @@ import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
 from uuid import uuid4
 
 from ag_ui.core import RunAgentInput
@@ -23,10 +22,9 @@ from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from langchain.tools import ToolRuntime, tool
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from workspace_backend import WorkspaceFiles, disk_preview, restore_disk
 from mentions import (
@@ -36,7 +34,7 @@ from mentions import (
     workspace_listing,
     workspace_root,
 )
-from runtime_policy import CallEvidence, RuntimeSettings, TurnDate, TurnPolicy
+from runtime_policy import BASE_PROMPT, CallEvidence, RuntimeSettings, TurnDate, TurnPolicy
 
 load_dotenv()
 
@@ -222,28 +220,17 @@ def files_written_in_turn(state, user_id, root=None):
     return previews
 
 
-WRITE_APPROVAL = ("write_file", "edit_file", "delete", "save_note")
+WRITE_APPROVAL = ("write_file", "edit_file", "delete")
 
 
 def approval_for(permission: str, enabled) -> dict:
-    if permission == "full":
-        chosen = ()
-    elif permission == "ask":
-        chosen = WRITE_APPROVAL
-    else:
-        chosen = ("save_note",)
+    chosen = () if permission == "full" else WRITE_APPROVAL
     allowed = set(enabled)
     return {
         name: {"allowed_decisions": ["approve", "reject"]}
         for name in chosen
         if name in allowed
     }
-
-
-@tool
-def double_number(number: int) -> int:
-    """Double an integer. Use this tool for requests to double a number."""
-    return number * 2
 
 
 def pending_reviews(state):
@@ -309,8 +296,6 @@ def build_app(model, database=":memory:"):
             started_at TEXT, ended_at TEXT, status TEXT, error TEXT, UNIQUE(thread,user_id));
           CREATE INDEX IF NOT EXISTS turns_thread ON turns(thread,started_at);
           CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY, turn TEXT, rejected TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS notes(thread TEXT, call_id TEXT, text TEXT, invocations INTEGER,
-            PRIMARY KEY(thread, call_id));
           CREATE TABLE IF NOT EXISTS feedback(thread TEXT, message TEXT, value TEXT, PRIMARY KEY(thread,message));
           CREATE TABLE IF NOT EXISTS turn_checkpoint(turn TEXT PRIMARY KEY, before TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0);
         """)
@@ -320,34 +305,17 @@ def build_app(model, database=":memory:"):
                 "ALTER TABLE threads ADD COLUMN workspace TEXT NOT NULL DEFAULT ''"
             )
 
-        @tool
-        async def save_note(
-            text: Annotated[str, Field(min_length=1, max_length=1000)],
-            runtime: ToolRuntime,
-        ) -> str:
-            """Save one short note after human approval."""
-            thread = runtime.config["configurable"]["thread_id"]
-            async with transaction(db):
-                saved = db.execute(
-                    """
-                    INSERT INTO notes VALUES(?,?,?,1) ON CONFLICT(thread,call_id)
-                    DO UPDATE SET invocations=invocations+1 RETURNING text
-                """,
-                    (thread, runtime.tool_call_id, text),
-                ).fetchone()[0]
-            return f"已保存便签：{saved}"
-
         try:
             async with AsyncSqliteSaver.from_conn_string(str(database)) as saver:
-                custom_tools = [double_number, save_note]
                 graph = create_deep_agent(
                     model=model,
-                    tools=custom_tools,
+                    tools=[],
                     checkpointer=saver,
                     interrupt_on={
-                        "save_note": {"allowed_decisions": ["approve", "reject"]}
+                        name: {"allowed_decisions": ["approve", "reject"]}
+                        for name in WRITE_APPROVAL
                     },
-                    system_prompt="你是 Valet 中文助手。普通聊天直接回答。翻倍必须调用 double_number；保存便签调用 save_note，由系统审批。只根据工具结果报告成功或拒绝。简短回答。",
+                    system_prompt=BASE_PROMPT,
                 )
                 catalog = dict(graph.nodes["tools"].bound.tools_by_name)
                 # StateBackend implements file operations, but has no shell executor.
@@ -360,13 +328,12 @@ def build_app(model, database=":memory:"):
                     selected_model = settings.make_model(cfg)
                     enabled = cfg.enabled_tools if cfg.tool_calling else []
                     policy = TurnPolicy(enabled, skills, calendar, files, workspace)
-                    custom = [t for t in custom_tools if t.name in enabled]
                     approval = approval_for(permission, enabled)
                     journal = {}
                     backend = WorkspaceFiles(root, journal) if root is not None else None
                     turn_graph = create_deep_agent(
                         model=selected_model,
-                        tools=custom,
+                        tools=[],
                         middleware=[policy],
                         system_prompt=cfg.system_prompt,
                         checkpointer=saver,
@@ -376,7 +343,7 @@ def build_app(model, database=":memory:"):
                             {
                                 **GENERAL_PURPOSE_SUBAGENT,
                                 "model": selected_model,
-                                "tools": custom,
+                                "tools": [],
                                 "middleware": [policy],
                                 "interrupt_on": approval,
                             }
@@ -472,7 +439,7 @@ def build_app(model, database=":memory:"):
                 "name": t.name,
                 "description": t.description,
                 "parameters": t.tool_call_schema.model_json_schema(),
-                "requires_confirmation": t.name == "save_note",
+                "requires_confirmation": t.name in WRITE_APPROVAL,
                 "timeout_s": (t.metadata or {}).get(
                     "timeout_s", app.state.settings.current().run_timeout_s
                 ),
@@ -749,7 +716,6 @@ def build_app(model, database=":memory:"):
             raise HTTPException(409, "这一轮已经撤销")
         before = json.loads(saved["before"])
         before_files = before.get("files") or {}
-        before_notes = set(before.get("notes") or [])
         state = await app.state.graph.aget_state(config(record["thread"]))
         current = file_snapshot(state)
         update = {}
@@ -769,14 +735,6 @@ def build_app(model, database=":memory:"):
             before.get("disk") or {},
         )
         async with transaction(db):
-            for (call_id,) in db.execute(
-                "SELECT call_id FROM notes WHERE thread=?", (record["thread"],)
-            ):
-                if call_id not in before_notes:
-                    db.execute(
-                        "DELETE FROM notes WHERE thread=? AND call_id=?",
-                        (record["thread"], call_id),
-                    )
             db.execute("UPDATE turn_checkpoint SET undone=1 WHERE turn=?", (turn,))
         return {"undone": True}
 
@@ -804,7 +762,7 @@ def build_app(model, database=":memory:"):
                     "DELETE FROM turn_checkpoint WHERE turn IN (SELECT id FROM turns WHERE thread=?)",
                     (thread,),
                 )
-                for table in ("feedback", "notes", "turns"):
+                for table in ("feedback", "turns"):
                     db.execute(f"DELETE FROM {table} WHERE thread=?", (thread,))
                 db.execute("DELETE FROM threads WHERE id=?", (thread,))
 
@@ -979,15 +937,7 @@ def build_app(model, database=":memory:"):
                     strict=True,
                 )
                 checkpoint_before = json.dumps(
-                    {
-                        "files": file_snapshot(state),
-                        "notes": [
-                            row[0]
-                            for row in db.execute(
-                                "SELECT call_id FROM notes WHERE thread=?", (thread,)
-                            )
-                        ],
-                    },
+                    {"files": file_snapshot(state)},
                     ensure_ascii=False,
                 )
             calendar = TurnDate.at(turn_stamp, zone)
@@ -1031,7 +981,7 @@ def build_app(model, database=":memory:"):
                     )
                     db.execute(
                         "INSERT INTO turn_checkpoint(turn, before, undone) VALUES(?,?,0)",
-                        (turn, checkpoint_before or '{"files":{},"notes":[]}'),
+                        (turn, checkpoint_before or '{"files":{}}'),
                     )
                 else:
                     db.execute(

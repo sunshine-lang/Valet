@@ -125,13 +125,13 @@ const permissions = [
   {
     id: 'ask' as const,
     label: '请求批准',
-    detail: '写文件、改文件、删除和保存便签前询问你',
+    detail: '写文件、改文件和删除前询问你',
     icon: HandIcon,
   },
   {
     id: 'assist' as const,
     label: '帮我批准',
-    detail: '只有保存便签前询问你',
+    detail: '写文件、改文件和删除前询问你',
     icon: ShieldCheckIcon,
   },
   {
