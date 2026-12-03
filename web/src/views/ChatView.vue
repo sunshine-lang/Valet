@@ -14,7 +14,6 @@ import Composer from '@/components/Composer.vue'
 import ConfirmationCard from '@/components/ConfirmationCard.vue'
 import MarkdownText from '@/components/MarkdownText.vue'
 import MessageActions from '@/components/MessageActions.vue'
-import ModelSetupNotice from '@/components/ModelSetupNotice.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import RunActivity from '@/components/RunActivity.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
@@ -76,7 +75,7 @@ function scrollToBottom() {
 }
 
 const agentName = computed(() => sessions.agentName)
-const modelReady = computed(() => sessions.llmConfigured === true && sessions.backendOnline === true)
+const modelReady = computed(() => sessions.backendOnline === true)
 
 const PROBES = [
   { icon: CloudSunIcon, label: '杭州天气预报', prompt: '帮我查一下杭州今天的天气' },
@@ -86,8 +85,8 @@ const PROBES = [
 ]
 
 const emptyPlaceholder = computed(() =>
-  sessions.llmConfigured === false
-    ? '配置模型后即可写任务'
+  sessions.backendOnline === false
+    ? '后端未连接'
     : previewPrompt.value ? '' : '写一句要完成的任务',
 )
 
@@ -281,10 +280,7 @@ function skillTitle(name: string) {
 }
 
 async function submit(text: string, files: File[] = [], skills: string[] = []) {
-  if (!modelReady.value) {
-    router.push('/settings/model')
-    return
-  }
+  if (!modelReady.value) return
   stickToBottom.value = true
   if (!sessionId.value) {
     const id = await chat.ensureSession()
@@ -339,7 +335,6 @@ watch(
       <h2 class="mt-7 text-2xl font-semibold tracking-tight">想让 {{ agentName }} 做什么？</h2>
       <p class="mt-2 text-sm text-muted-foreground">写一句任务。模型和权限在下面选择。</p>
       <div class="mt-8 w-full max-w-2xl">
-        <ModelSetupNotice v-if="sessions.llmConfigured === false" class="mb-4" />
         <Composer
           ref="composer"
           v-model="input"
@@ -503,7 +498,6 @@ watch(
     </div>
 
     <div class="mx-auto w-full max-w-3xl px-6 pb-5">
-      <ModelSetupNotice v-if="sessions.llmConfigured === false" class="mb-4" />
       <div v-if="outputs.length" class="mb-2 flex flex-wrap gap-2">
         <a
           v-for="file in outputs"

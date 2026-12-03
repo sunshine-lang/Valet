@@ -249,13 +249,6 @@ const itemClass = (active: boolean) =>
         <TriangleAlertIcon class="size-3 shrink-0" />
         后端未连接
       </p>
-      <p
-        v-else-if="!collapsed && sessions.llmConfigured === false"
-        class="mt-1 flex items-center gap-1.5 px-1.5 text-[11px] text-amber-700 dark:text-amber-400"
-      >
-        <TriangleAlertIcon class="size-3 shrink-0" />
-        未配置 API Key
-      </p>
     </div>
   </aside>
 </template>

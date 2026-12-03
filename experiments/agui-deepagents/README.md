@@ -4,16 +4,22 @@
 
 ## 运行
 
-在本目录准备后端。需要 Python 3.12 或 3.13、uv、Node.js 22.12+ 和 npm。
+启动前配置密钥。复制模板后编辑 `.env`，填入 `LAB_MODEL_API_KEY`。也可以不写这一项，改为在环境变量里提供 `DASHSCOPE_API_KEY`。默认模型是百炼的 `qwen-plus`。更换模型时同时设置 `LAB_MODEL` 和 `LAB_MODEL_BASE_URL`，并选择支持流式输出和工具调用的 Chat Completions 模型。密钥只由后端读取，页面不显示配置框。
 
 ```sh
 cp .env.example .env
-uv sync --locked
 ```
 
-在 `.env` 填写 `LAB_MODEL_API_KEY`，也可通过环境变量传入 `DASHSCOPE_API_KEY`。默认使用百炼的 `qwen-plus`。更换模型时同时设置 `LAB_MODEL` 和 `LAB_MODEL_BASE_URL`，选择支持流式输出及工具调用的 Chat Completions 模型。密钥由后端读取。
+```dotenv
+LAB_MODEL_API_KEY=你的百炼密钥
+LAB_MODEL=qwen-plus
+LAB_MODEL_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+```
+
+然后安装并启动。需要 Python 3.12 或 3.13、uv、Node.js 22.12+ 和 npm。
 
 ```sh
+uv sync --locked
 uv run --locked uvicorn server:create_app --factory --host 127.0.0.1 --port 8311
 ```
 
@@ -60,7 +66,7 @@ pnpm install --frozen-lockfile
 pnpm dev:agui
 ```
 
-打开 <http://127.0.0.1:5312/> 并新建聊天。这个地址仍使用原来的 Valet 对话页，只是通过 AG-UI HttpAgent 向 `POST /api/agent` 发请求，本机 Vite 将这条路径原样代理到 8311。新聊天 URL 中的 `ag-…` 就是 Deep Agents 的 threadId。每次发送和恢复审批各有独立 runId。刷新时，页面从 8311 读取已保存的消息和审批；旧 Valet 会话可继续查阅。在原页面的模型菜单、工具设置和技能选择器中配置运行；本实验仍仅支持文本输入。
+打开 <http://127.0.0.1:5312/> 并新建聊天。这个地址使用原来的 Valet 对话页。密钥在启动 8311 之前写入本目录的 `.env`，主界面不显示配置提示。Vue 通过 AG-UI HttpAgent 向 `POST /api/agent` 发请求，本机 Vite 将这条路径原样代理到 8311。新聊天 URL 中的 `ag-…` 就是 Deep Agents 的 threadId。每次发送和恢复审批各有独立 runId。刷新时，页面从 8311 读取已保存的消息和审批；旧 Valet 会话可继续查阅。在原页面的模型菜单、工具设置和技能选择器中配置运行；本实验仍仅支持文本输入。
 
 在同一聊天里先给模型一个暗号，再让它复述或使用上轮信息调用工具。要求保存一条便签，出现审批卡后刷新，然后停止并用原命令、同一数据库重启 8311。再打开相同聊天 URL，批准或拒绝。已消费的 interruptId 再次提交应返回 HTTP 409。检查工具实际调用次数可在实验目录运行：
 

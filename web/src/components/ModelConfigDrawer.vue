@@ -2,7 +2,6 @@
 import { ExternalLinkIcon, EyeIcon, EyeOffIcon, LoaderCircleIcon } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import ModelSetupNotice from '@/components/ModelSetupNotice.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -239,7 +238,6 @@ async function testConnection() {
 
 <template>
   <div class="max-w-xl space-y-4">
-      <ModelSetupNotice v-if="sessions.llmConfigured === false" :show-link="false" />
       <div v-if="loaded" class="space-y-4 rounded-2xl border p-5">
         <div class="space-y-1.5">
           <div class="flex items-center justify-between gap-2">
