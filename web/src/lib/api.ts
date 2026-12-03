@@ -147,11 +147,6 @@ export const api = {
     agentRequest<{ files: MentionFile[] }>(
       `/workspace?q=${encodeURIComponent(query)}&thread=${encodeURIComponent(threadId)}&root=${encodeURIComponent(root)}`,
     ),
-  proposePlan: (body: { text: string; workspace?: string; files?: string[] }) =>
-    agentRequest<{ mode: 'direct' | 'plan'; steps: string[] }>('/plan', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
   directories: (path = '') =>
     agentRequest<WorkspaceListing>(`/directories?path=${encodeURIComponent(path)}`),
   setWorkspace: (threadId: string, path: string) =>

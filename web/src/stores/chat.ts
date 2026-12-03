@@ -2,7 +2,6 @@ import { acceptHMRUpdate, defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { api, ApiError } from '@/lib/api'
-import { extractPlan } from '@/lib/plan'
 import * as direct from '@/lib/agui'
 import type { Message, MessageFeedback, PendingConfirmation, Run, Step, StreamEvent } from '@/lib/types'
 import { useSessionsStore } from './sessions'
@@ -19,8 +18,6 @@ export const useChatStore = defineStore('chat', () => {
   const loading = ref(false)
   const permissionMode = ref<'ask' | 'assist' | 'full'>('assist')
   const workspace = ref('')
-  const plan = ref<{ steps: string } | null>(null)
-  const planMode = ref(false)
 
   const sessionsStore = useSessionsStore()
 
@@ -77,7 +74,7 @@ export const useChatStore = defineStore('chat', () => {
     toast.error(error instanceof Error ? error.message : '连接中断，请稍后重试')
   }
 
-  async function runDirect(id: string, run: Run, input: Message | null, planSteps: string[] = [], planning = false) {
+  async function runDirect(id: string, run: Run, input: Message | null) {
     clearTimeout(refreshTimer)
     const resume = input ? undefined : direct.decisions(reviews, choices)
     activeRunId.value = run.id
@@ -88,8 +85,6 @@ export const useChatStore = defineStore('chat', () => {
         step => receive({ event: 'step.updated', data: step }),
         text => receive({ event: 'message.delta', data: { run_id: run.id, text } }),
         workspace.value,
-        planSteps,
-        planning,
       )
     } catch (error) {
       showError(error)
@@ -98,11 +93,6 @@ export const useChatStore = defineStore('chat', () => {
         draft.value = null
         activeRunId.value = null
         try { await restoreDirect(id) } catch (error) { recoverRead(id, error) }
-        if (planning && sessionId.value === id && !plan.value) {
-          const reply = [...messages.value].reverse().find((item) => item.role === 'assistant' && item.content.trim())
-          const steps = reply ? extractPlan(reply.content) : ''
-          if (steps) plan.value = { steps }
-        }
       }
       void sessionsStore.refresh()
     }
@@ -122,7 +112,6 @@ export const useChatStore = defineStore('chat', () => {
     activeRunId.value = null
     permissionMode.value = 'assist'
     workspace.value = ''
-    plan.value = null
   }
 
   async function open(id: string) {
@@ -267,16 +256,15 @@ export const useChatStore = defineStore('chat', () => {
     return { run, input }
   }
 
-  async function send(text: string, files: File[] = [], skills: string[] = [], mentions: string[] = [], confirmedPlan?: string[]) {
+  async function send(text: string, files: File[] = [], skills: string[] = [], mentions: string[] = []) {
     const id = await ensureSession()
     if (direct.directMode) {
       if (!direct.directThread(id)) return toast.error('此会话来自旧运行时，请新建对话使用 Deep Agents。')
       if (files.length) return toast.error('当前实验尚不支持附件。')
       if (busy.value || pending.value) return toast.error('请先完成当前运行或审批。')
-      if (plan.value) plan.value = null
       const { run, input } = draftMessage(id, text, skills, mentions)
       handle({ event: 'run.started', data: { run, user_message: input } })
-      return runDirect(id, run, input, confirmedPlan ?? [], confirmedPlan ? false : planMode.value)
+      return runDirect(id, run, input)
     }
     const attachments = await Promise.all(files.map(fileToAttachment))
     const steering = activeRunId.value !== null
@@ -290,21 +278,6 @@ export const useChatStore = defineStore('chat', () => {
       return
     }
     await consume(id, stream)
-  }
-
-  async function acceptPlan() {
-    const current = plan.value
-    if (!current) return
-    const steps = current.steps.split('\n').map((step) => step.trim()).filter(Boolean).slice(0, 6)
-    if (!steps.length) return toast.error('计划至少要有一步')
-    plan.value = null
-    planMode.value = false
-    const text = steps.map((step, index) => `${index + 1}. ${step}`).join('\n')
-    return send(`按已确认的计划执行\n${text}`, [], [], [], steps)
-  }
-
-  function dismissPlan() {
-    plan.value = null
   }
 
   async function confirm(choice: 'once' | 'session' | 'reject') {
@@ -356,11 +329,7 @@ export const useChatStore = defineStore('chat', () => {
     reset,
     open,
     ensureSession,
-    plan,
-    planMode,
     send,
-    acceptPlan,
-    dismissPlan,
     confirm,
     cancel,
     setFeedback,

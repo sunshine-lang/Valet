@@ -18,7 +18,6 @@ from agent_api.skills import (
     resolve_user_skills_dir,
 )
 from deepagents.middleware._utils import append_to_system_message
-from plan import PLAN_MODE_TEXT, WRITE_TOOLS
 from fastapi import HTTPException
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.callbacks import AsyncCallbackHandler
@@ -78,17 +77,15 @@ def tool_name(tool):
 
 
 class TurnPolicy(AgentMiddleware):
-    def __init__(self, enabled, skills, calendar, files=(), workspace="", plan=(), plan_mode=False):
+    def __init__(self, enabled, skills, calendar, files=(), workspace=""):
         self.calendar = calendar
         self.enabled = frozenset(enabled)
         self.skills = skills
         self.files = list(files)
         self.workspace = workspace
-        self.plan = list(plan)
-        self.plan_mode = bool(plan_mode)
 
     async def awrap_model_call(self, request, handler):
-        tools = [t for t in request.tools if tool_name(t) in self.enabled and not (self.plan_mode and tool_name(t) in WRITE_TOOLS)]
+        tools = [t for t in request.tools if tool_name(t) in self.enabled]
         messages = list(request.messages)
         i = next(
             (
@@ -107,13 +104,6 @@ class TurnPolicy(AgentMiddleware):
             system = append_to_system_message(
                 system,
                 f"工作目录：{self.workspace}。点名的项目文件只来自这个目录，不能读取目录之外的文件。",
-            )
-        if self.plan_mode:
-            system = append_to_system_message(system, PLAN_MODE_TEXT)
-        if self.plan:
-            lines = "\n".join(f"{index}. {step}" for index, step in enumerate(self.plan, start=1))
-            system = append_to_system_message(
-                system, "已确认的计划，按这个顺序执行，不要增删步骤：\n" + lines
             )
         if self.files:
             blocks = []
@@ -168,13 +158,6 @@ class TurnPolicy(AgentMiddleware):
 
     async def awrap_tool_call(self, request, handler):
         call = request.tool_call
-        if self.plan_mode and call["name"] in WRITE_TOOLS:
-            return ToolMessage(
-                content="计划模式下不能修改文件",
-                tool_call_id=call["id"],
-                name=call["name"],
-                status="error",
-            )
         if call["name"] not in self.enabled:
             return ToolMessage(
                 content=f"此工具已关闭：{call['name']}",
@@ -190,13 +173,11 @@ class CallEvidence(AsyncCallbackHandler):
 
     run_inline = True
 
-    def __init__(self, skills, calendar, files=(), workspace="", plan=(), plan_mode=False):
+    def __init__(self, skills, calendar, files=(), workspace=""):
         self.calendar = calendar
         self.skills = skills
         self.files = list(files)
         self.workspace = workspace
-        self.plan = list(plan)
-        self.plan_mode = bool(plan_mode)
         self.calls = {}
 
     async def on_chat_model_start(
@@ -237,8 +218,6 @@ class CallEvidence(AsyncCallbackHandler):
                 if supplied(item["text"] or f"### {item['path']}")
             ],
             "workspace": self.workspace if self.workspace and supplied(f"工作目录：{self.workspace}") else None,
-            "plan": self.plan if self.plan and supplied("已确认的计划") else [],
-            "plan_mode": self.plan_mode and supplied("计划模式"),
         }
 
     async def on_llm_end(self, response, *, run_id, **kwargs):

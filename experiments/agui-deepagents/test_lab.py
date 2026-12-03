@@ -15,7 +15,6 @@ from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 
-from plan import parse_plan
 from server import PREVIEW_LIMIT, build_app, files_written_in_turn
 
 
@@ -676,101 +675,6 @@ class LabTests(unittest.TestCase):
             next(m["content"] for m in snap["messages"] if m["id"] == "u2"),
             "看里面",
         )
-
-    def test_confirmed_plan_reaches_the_model_unchanged(self):
-        self.assertEqual(parse_plan("1. 读取\n2. 回答", "请分步骤做完这件事"), ["读取", "回答"])
-        self.assertEqual(parse_plan("好的", "你好"), [])
-        model = ScriptedModel(
-            responses=[
-                AIMessage(content="读取 README\n回答标题"),
-                AIMessage(content="Valet"),
-            ]
-        )
-        with TestClient(build_app(model)) as client:
-            direct = client.post("/api/agent/plan", json={"text": "你好"}).json()
-            self.assertEqual(direct, {"mode": "direct", "steps": []})
-            planned = client.post(
-                "/api/agent/plan",
-                json={
-                    "text": "请分步骤读 README 并只回答标题",
-                    "workspace": "web",
-                    "files": ["README.md"],
-                },
-            ).json()
-            self.assertEqual(planned["mode"], "plan")
-            self.assertEqual(planned["steps"], ["读取 README", "回答标题"])
-            rejected = client.post(
-                "/api/agent",
-                json={
-                    "threadId": "plan-bad",
-                    "runId": "too-many",
-                    "messages": [{"id": "u", "role": "user", "content": "做完"}],
-                    "tools": [],
-                    "context": [],
-                    "state": {},
-                    "forwardedProps": {"plan": ["一步"] * 7},
-                },
-            )
-            self.assertEqual(rejected.status_code, 422)
-            edited = ["先读 README", "只回答标题"]
-            self.events(
-                client,
-                "plan-thread",
-                [{"id": "u2", "role": "user", "content": "请分步骤读 README 并只回答标题"}],
-                forwardedProps={"plan": edited},
-            )
-            snap = client.get("/api/agent/threads/plan-thread").json()
-        turn = snap["turns"][-1]
-        self.assertEqual(turn["model_calls"][0]["plan"], edited)
-        self.assertEqual(turn["config_snapshot"]["plan"], edited)
-        self.assertEqual(
-            next(m["content"] for m in snap["messages"] if m["id"] == "u2"),
-            "请分步骤读 README 并只回答标题",
-        )
-
-    def test_plan_mode_blocks_file_changes(self):
-        model = ScriptedModel(
-            responses=[
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        {
-                            "id": "w",
-                            "name": "write_file",
-                            "args": {"file_path": "/notes/x.txt", "content": "no"},
-                        }
-                    ],
-                ),
-                AIMessage(content="计划：\n读取说明\n再决定改哪"),
-            ]
-        )
-        with TestClient(build_app(model)) as client:
-            rejected = client.post(
-                "/api/agent",
-                json={
-                    "threadId": "plan-flag",
-                    "runId": "bad-flag",
-                    "messages": [{"id": "u", "role": "user", "content": "先看"}],
-                    "tools": [],
-                    "context": [],
-                    "state": {},
-                    "forwardedProps": {"plan_mode": "yes"},
-                },
-            )
-            self.assertEqual(rejected.status_code, 422)
-            self.events(
-                client,
-                "plan-lock",
-                [{"id": "u", "role": "user", "content": "先看再改"}],
-                forwardedProps={"plan_mode": True},
-            )
-            snap = client.get("/api/agent/threads/plan-lock").json()
-        tool = next(m for m in snap["messages"] if m["role"] == "tool")
-        self.assertIn("不能修改", tool["content"])
-        turn = snap["turns"][0]
-        self.assertTrue(turn["config_snapshot"]["plan_mode"])
-        self.assertTrue(turn["model_calls"][0]["plan_mode"])
-        self.assertNotIn("write_file", turn["model_calls"][0]["offered_tools"])
 
     def test_chat_and_readonly_tool(self):
         model = ScriptedModel(

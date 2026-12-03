@@ -16,7 +16,6 @@ import FilePreview from '@/components/FilePreview.vue'
 import MarkdownText from '@/components/MarkdownText.vue'
 import MessageActions from '@/components/MessageActions.vue'
 import PageHeader from '@/components/PageHeader.vue'
-import PlanCard from '@/components/PlanCard.vue'
 import RunActivity from '@/components/RunActivity.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import ToolCallCard from '@/components/ToolCallCard.vue'
@@ -91,14 +90,10 @@ const PROBES = [
 const emptyPlaceholder = computed(() =>
   sessions.backendOnline === false
     ? '后端未连接'
-    : previewPrompt.value ? ''
-    : chat.planMode ? '计划模式：先看清楚，不改文件'
-    : '写一句要完成的任务',
+    : previewPrompt.value ? '' : '写一句要完成的任务',
 )
 
 const composerPlaceholder = computed(() => {
-  if (chat.plan) return '可以改计划，或再发一句继续讨论'
-  if (chat.planMode) return '计划模式：先看清楚，不改文件'
   if (chat.pending) return '有待确认的操作；直接发新消息会作废它'
   if (chat.busy) return '插一句，这轮结束后接着处理'
   return `给 ${agentName.value} 发消息…`
@@ -426,13 +421,11 @@ watch(
           :allow-images="agentConfig?.image_input === true"
           :skills="catalogSkills"
           :thread-id="sessionId ?? chat.sessionId ?? ''"
-          :plan-mode="chat.planMode"
           :workspace-path="chat.workspace"
           :workspace="workspaceFiles"
           :context="contextEstimate"
           :permission="chat.permissionMode"
           :preview-text="previewPrompt"
-          @update:plan-mode="chat.planMode = $event"
           @update:workspace="setWorkspace"
           @update:permission="chat.permissionMode = $event"
           @update:model="patchConfig({ model: $event })"
@@ -614,14 +607,6 @@ watch(
           <span class="truncate">{{ file.name }}</span>
         </a>
       </div>
-      <PlanCard
-        v-if="chat.plan"
-        v-model="chat.plan.steps"
-        class="mb-3"
-        :disabled="chat.busy"
-        @confirm="chat.acceptPlan()"
-        @cancel="chat.dismissPlan()"
-      />
       <Composer
         v-model="input"
         :busy="chat.busy"
@@ -632,12 +617,10 @@ watch(
         :allow-images="agentConfig?.image_input === true"
         :skills="catalogSkills"
         :thread-id="sessionId ?? chat.sessionId ?? ''"
-        :plan-mode="chat.planMode"
         :workspace-path="chat.workspace"
         :workspace="workspaceFiles"
         :context="contextEstimate"
         :permission="chat.permissionMode"
-        @update:plan-mode="chat.planMode = $event"
         @update:workspace="setWorkspace"
         @update:permission="chat.permissionMode = $event"
         @update:model="patchConfig({ model: $event })"
