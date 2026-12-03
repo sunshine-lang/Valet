@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import sqlite3
 import time
 from contextlib import asynccontextmanager
@@ -27,6 +28,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import BaseModel, Field
 
+from plan import accepted_plan, parse_plan
 from mentions import (
     list_mentionable,
     resolve_mentions,
@@ -42,6 +44,12 @@ load_dotenv()
 
 class WorkspaceChoice(BaseModel):
     path: str = ""
+
+
+class PlanRequest(BaseModel):
+    text: str = ""
+    workspace: str = ""
+    files: list[str] = []
 
 
 def now():
@@ -257,10 +265,10 @@ def build_app(model, database=":memory:"):
                 app.state.settings, app.state.catalog = settings, catalog
                 app.state.graph, app.state.db = graph, db
 
-                def turn_bridge(cfg, skills, evidence, calendar, files=(), workspace=""):
+                def turn_bridge(cfg, skills, evidence, calendar, files=(), workspace="", plan=()):
                     selected_model = settings.make_model(cfg)
                     enabled = cfg.enabled_tools if cfg.tool_calling else []
-                    policy = TurnPolicy(enabled, skills, calendar, files, workspace)
+                    policy = TurnPolicy(enabled, skills, calendar, files, workspace, plan)
                     custom = [t for t in custom_tools if t.name in enabled]
                     approval = (
                         {"save_note": {"allowed_decisions": ["approve", "reject"]}}
@@ -491,6 +499,32 @@ def build_app(model, database=":memory:"):
             },
         }
 
+    @app.post("/api/agent/plan")
+    async def propose_plan(body: PlanRequest):
+        text = body.text.strip()
+        if not text or re.fullmatch(r"(你好|您好|hi|hello|hey|谢谢|在吗|早上好|晚安)[!！.。~\s]*", text, re.I):
+            return {"mode": "direct", "steps": []}
+        if len(text) > 4000:
+            raise HTTPException(422, "任务太长")
+        if not isinstance(body.files, list) or len(body.files) > 8:
+            raise HTTPException(422, "点名文件过多")
+        names = [item for item in body.files if isinstance(item, str)]
+        label = body.workspace.strip() or workspace_root().name
+        prompt = (
+            "你在执行前先判断。\n"
+            "如果这句话可以直接回答，只输出：直接\n"
+            "如果需要查文件、修改内容或分几步做，必须输出计划，每行一个步骤，最多 6 行。"
+            "不要编号，不要解释，不要写“直接”。\n"
+            f"工作目录：{label}\n"
+        )
+        if names:
+            prompt += "点名文件：" + "、".join(names) + "\n"
+        prompt += "任务：\n" + text
+        reply = await app.state.settings.make_model(app.state.settings.current()).ainvoke(prompt)
+        content = reply.content if isinstance(reply.content, str) else ""
+        steps = parse_plan(content, text)
+        return {"mode": "plan" if steps else "direct", "steps": steps}
+
     @app.get("/api/agent/directories")
     async def directories(path: str = ""):
         ceiling = workspace_root()
@@ -671,6 +705,7 @@ def build_app(model, database=":memory:"):
             mentions = []
             ceiling = workspace_root()
             relative, directory, label = "", ceiling, ceiling.name
+            plan_steps = []
             stamp = now()
             zone = (
                 request.headers.get("X-Valet-Time-Zone")
@@ -698,6 +733,7 @@ def build_app(model, database=":memory:"):
                     relative = stored_config.get("workspace") or ""
                     directory = resolve_workspace(relative, ceiling)
                     label = relative or directory.name
+                    plan_steps = accepted_plan(stored_config.get("plan"))
                     state = await app.state.graph.aget_state(config(thread))
                     mentions = resolve_mentions(
                         directory,
@@ -719,6 +755,7 @@ def build_app(model, database=":memory:"):
                 relative = chosen or ""
                 directory = resolve_workspace(relative, ceiling)
                 label = relative or directory.name
+                plan_steps = accepted_plan(props.get("plan"))
                 state = await app.state.graph.aget_state(config(thread))
                 mentions = resolve_mentions(
                     directory,
@@ -727,9 +764,9 @@ def build_app(model, database=":memory:"):
                     strict=True,
                 )
             calendar = TurnDate.at(turn_stamp, zone)
-            evidence = CallEvidence(skills, calendar, mentions, label)
+            evidence = CallEvidence(skills, calendar, mentions, label, plan_steps)
             bridge = app.state.turn_bridge(
-                cfg, skills, evidence, calendar, mentions, label
+                cfg, skills, evidence, calendar, mentions, label, plan_steps
             )
             async with transaction(db):
                 if not body.resume:
@@ -744,6 +781,7 @@ def build_app(model, database=":memory:"):
                                     "local_date": calendar.date,
                                     "file_mentions": [item["path"] for item in mentions],
                                     "workspace": relative,
+                                    "plan": plan_steps,
                                 }
                             ),
                             json.dumps(skills, ensure_ascii=False),

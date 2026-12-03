@@ -16,6 +16,7 @@ import FilePreview from '@/components/FilePreview.vue'
 import MarkdownText from '@/components/MarkdownText.vue'
 import MessageActions from '@/components/MessageActions.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import PlanCard from '@/components/PlanCard.vue'
 import RunActivity from '@/components/RunActivity.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import ToolCallCard from '@/components/ToolCallCard.vue'
@@ -94,6 +95,7 @@ const emptyPlaceholder = computed(() =>
 )
 
 const composerPlaceholder = computed(() => {
+  if (chat.plan) return '先确认上面的计划'
   if (chat.pending) return '有待确认的操作；直接发新消息会作废它'
   if (chat.busy) return '插一句，这轮结束后接着处理'
   return `给 ${agentName.value} 发消息…`
@@ -607,6 +609,14 @@ watch(
           <span class="truncate">{{ file.name }}</span>
         </a>
       </div>
+      <PlanCard
+        v-if="chat.plan"
+        v-model="chat.plan.steps"
+        class="mb-3"
+        :disabled="chat.busy"
+        @confirm="chat.acceptPlan()"
+        @cancel="chat.cancelPlan()"
+      />
       <Composer
         v-model="input"
         :busy="chat.busy"

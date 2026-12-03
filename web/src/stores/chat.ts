@@ -18,6 +18,7 @@ export const useChatStore = defineStore('chat', () => {
   const loading = ref(false)
   const permissionMode = ref<'ask' | 'assist' | 'full'>('assist')
   const workspace = ref('')
+  const plan = ref<{ userId: string; text: string; skills: string[]; mentions: string[]; steps: string } | null>(null)
 
   const sessionsStore = useSessionsStore()
 
@@ -74,7 +75,7 @@ export const useChatStore = defineStore('chat', () => {
     toast.error(error instanceof Error ? error.message : '连接中断，请稍后重试')
   }
 
-  async function runDirect(id: string, run: Run, input: Message | null) {
+  async function runDirect(id: string, run: Run, input: Message | null, planSteps: string[] = []) {
     clearTimeout(refreshTimer)
     const resume = input ? undefined : direct.decisions(reviews, choices)
     activeRunId.value = run.id
@@ -85,6 +86,7 @@ export const useChatStore = defineStore('chat', () => {
         step => receive({ event: 'step.updated', data: step }),
         text => receive({ event: 'message.delta', data: { run_id: run.id, text } }),
         workspace.value,
+        planSteps,
       )
     } catch (error) {
       showError(error)
@@ -112,6 +114,7 @@ export const useChatStore = defineStore('chat', () => {
     activeRunId.value = null
     permissionMode.value = 'assist'
     workspace.value = ''
+    plan.value = null
   }
 
   async function open(id: string) {
@@ -163,7 +166,7 @@ export const useChatStore = defineStore('chat', () => {
     switch (e.event) {
       case 'run.started':
         upsertRun(e.data.run)
-        messages.value.push(e.data.user_message)
+        if (!messages.value.some((item) => item.id === e.data.user_message.id)) messages.value.push(e.data.user_message)
         activeRunId.value = e.data.run.id
         pending.value = null
         if (e.data.user_message.seq === 1) sessionsStore.refresh()
@@ -246,18 +249,36 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  function draftMessage(id: string, text: string, skills: string[], mentions: string[]) {
+    const userId = crypto.randomUUID()
+    const run = direct.row({ id: 'agr-' + crypto.randomUUID(), thread: id, user_id: userId,
+      text, status: 'running', error: null, started_at: new Date().toISOString(), ended_at: null })
+    const input = direct.message(userId, run, 'user', text || (mentions.length ? '请根据我点名的文件处理。' : '请按本轮指定技能处理。'), messages.value.length + 1)
+    input.skill_names = [...skills]
+    input.mentions = [...mentions]
+    return { run, input }
+  }
+
   async function send(text: string, files: File[] = [], skills: string[] = [], mentions: string[] = []) {
     const id = await ensureSession()
     if (direct.directMode) {
       if (!direct.directThread(id)) return toast.error('此会话来自旧运行时，请新建对话使用 Deep Agents。')
       if (files.length) return toast.error('当前实验尚不支持附件。')
-      if (busy.value || pending.value) return toast.error('请先完成当前运行或审批。')
-      const userId = crypto.randomUUID()
-      const run = direct.row({ id: 'agr-' + crypto.randomUUID(), thread: id, user_id: userId,
-        text, status: 'running', error: null, started_at: new Date().toISOString(), ended_at: null })
-      const input = direct.message(userId, run, 'user', text || (mentions.length ? '请根据我点名的文件处理。' : '请按本轮指定技能处理。'), messages.value.length + 1)
-      input.skill_names = [...skills]
-      input.mentions = [...mentions]
+      if (busy.value || pending.value || plan.value) return toast.error('请先完成当前运行、计划或审批。')
+      const typed = text || (mentions.length ? '请根据我点名的文件处理。' : '请按本轮指定技能处理。')
+      let proposal: { mode: 'direct' | 'plan'; steps: string[] }
+      try {
+        proposal = await api.proposePlan({ text: typed, workspace: workspace.value, files: mentions })
+      } catch (error) {
+        showError(error)
+        return
+      }
+      const { run, input } = draftMessage(id, text, skills, mentions)
+      if (proposal.mode === 'plan' && proposal.steps.length) {
+        messages.value.push(input)
+        plan.value = { userId: input.id, text: input.content, skills: [...skills], mentions: [...mentions], steps: proposal.steps.join('\n') }
+        return
+      }
       handle({ event: 'run.started', data: { run, user_message: input } })
       return runDirect(id, run, input)
     }
@@ -273,6 +294,28 @@ export const useChatStore = defineStore('chat', () => {
       return
     }
     await consume(id, stream)
+  }
+
+  async function acceptPlan() {
+    const current = plan.value
+    const id = sessionId.value
+    if (!current || !id) return
+    const steps = current.steps.split('\n').map((step) => step.trim()).filter(Boolean).slice(0, 6)
+    if (!steps.length) return toast.error('计划至少要有一步')
+    plan.value = null
+    const input = messages.value.find((item) => item.id === current.userId) ?? null
+    const run = direct.row({ id: 'agr-' + crypto.randomUUID(), thread: id, user_id: current.userId,
+      text: current.text, status: 'running', error: null, started_at: new Date().toISOString(), ended_at: null })
+    if (input) input.run_id = run.id
+    handle({ event: 'run.started', data: { run, user_message: input ?? direct.message(current.userId, run, 'user', current.text, messages.value.length + 1) } })
+    return runDirect(id, run, input, steps)
+  }
+
+  function cancelPlan() {
+    const current = plan.value
+    if (!current) return
+    messages.value = messages.value.filter((item) => item.id !== current.userId)
+    plan.value = null
   }
 
   async function confirm(choice: 'once' | 'session' | 'reject') {
@@ -324,7 +367,10 @@ export const useChatStore = defineStore('chat', () => {
     reset,
     open,
     ensureSession,
+    plan,
     send,
+    acceptPlan,
+    cancelPlan,
     confirm,
     cancel,
     setFeedback,

@@ -135,7 +135,7 @@ export function decisions(reviews: Review[], choices: string[]): ResumeEntry[] {
 export type DirectDetail = Awaited<ReturnType<typeof loadThread>>
 
 export async function execute(threadId: string, run: Run, input: Message | null, resume: ResumeEntry[] | undefined,
-  update: (step: Step) => void, delta: (text: string) => void, workspace = '') {
+  update: (step: Step) => void, delta: (text: string) => void, workspace = '', plan: string[] = []) {
   await saving
   const { HttpAgent } = await import('@ag-ui/client')
   const agent = new HttpAgent({ url: base, threadId,
@@ -162,5 +162,11 @@ export async function execute(threadId: string, run: Run, input: Message | null,
     },
     onRunErrorEvent: ({ event }) => { throw new Error(event.message) },
   }
-  await agent.runAgent({ runId: input ? run.id : 'agr-' + crypto.randomUUID(), resume, forwardedProps: input ? {skills: input.skill_names ?? [], files: input.mentions ?? [], workspace} : {} }, subscriber)
+  const props = input ? {
+    skills: [...(input.skill_names ?? [])],
+    files: [...(input.mentions ?? [])],
+    workspace,
+    plan: [...plan],
+  } : {}
+  await agent.runAgent({ runId: input ? run.id : 'agr-' + crypto.randomUUID(), resume, forwardedProps: JSON.parse(JSON.stringify(props)) }, subscriber)
 }
