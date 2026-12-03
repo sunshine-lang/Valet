@@ -9,6 +9,8 @@ STEP_LIMIT = 200
 
 
 DIRECT = {"direct", "直接"}
+WRITE_TOOLS = frozenset({"write_file", "edit_file", "delete", "str_replace", "save_note"})
+PLAN_MODE_TEXT = "计划模式：只能阅读和搜索，不能修改文件或保存便签。看完后以「计划：」起头，每行一个步骤。不要开始执行。"
 
 
 def parse_plan(raw: str, question: str) -> list[str]:
@@ -27,6 +29,14 @@ def parse_plan(raw: str, question: str) -> list[str]:
         if len(steps) >= PLAN_LIMIT:
             break
     return steps
+
+
+def plan_mode_flag(raw) -> bool:
+    if raw is None:
+        return False
+    if not isinstance(raw, bool):
+        raise HTTPException(422, "计划模式无效")
+    return raw
 
 
 def accepted_plan(raw) -> list[str]:

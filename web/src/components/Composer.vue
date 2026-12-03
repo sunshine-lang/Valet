@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowUpIcon, CheckIcon, ChevronRightIcon, FileTextIcon, FolderIcon, HammerIcon, HandIcon, PaperclipIcon, PinIcon, PlusIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SparklesIcon, SquareIcon, TriangleAlertIcon, UploadIcon, XIcon } from '@lucide/vue'
+import { ArrowUpIcon, CheckIcon, ChevronRightIcon, FileTextIcon, FolderIcon, HammerIcon, HandIcon, ListTodoIcon, PaperclipIcon, PinIcon, PlusIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SparklesIcon, SquareIcon, TriangleAlertIcon, UploadIcon, XIcon } from '@lucide/vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -29,6 +29,7 @@ const props = withDefaults(
     permission?: 'ask' | 'assist' | 'full'
     allowImages?: boolean
     previewText?: string
+    planMode?: boolean
     threadId?: string
     workspacePath?: string
     workspace?: WorkspaceFile[]
@@ -53,6 +54,7 @@ const props = withDefaults(
     permission: 'assist',
     allowImages: false,
     previewText: '',
+    planMode: false,
     threadId: '',
     workspacePath: '',
     workspace: () => [],
@@ -67,6 +69,7 @@ const emit = defineEmits<{
   'update:effort': [effort: string]
   'update:permission': [mode: 'ask' | 'assist' | 'full']
   'update:workspace': [path: string]
+  'update:planMode': [value: boolean]
 }>()
 
 const MAX_FILES = 4
@@ -760,6 +763,20 @@ defineExpose({ focus })
           </div>
         </div>
       </div>
+      <button
+        v-if="directMode"
+        type="button"
+        :class="cn(
+          'inline-flex h-8 items-center gap-1.5 rounded-full px-2 text-[13px] hover:bg-muted disabled:opacity-50',
+          planMode ? 'bg-muted text-foreground' : 'text-muted-foreground',
+        )"
+        :disabled="disabled"
+        :aria-pressed="planMode"
+        @click="emit('update:planMode', !planMode)"
+      >
+        <ListTodoIcon class="size-3.5 shrink-0" />
+        计划
+      </button>
       <div v-if="directMode" class="relative">
         <button
           type="button"

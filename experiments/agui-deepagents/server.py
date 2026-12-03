@@ -28,7 +28,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import BaseModel, Field
 
-from plan import accepted_plan, parse_plan
+from plan import accepted_plan, parse_plan, plan_mode_flag
 from mentions import (
     list_mentionable,
     resolve_mentions,
@@ -265,10 +265,10 @@ def build_app(model, database=":memory:"):
                 app.state.settings, app.state.catalog = settings, catalog
                 app.state.graph, app.state.db = graph, db
 
-                def turn_bridge(cfg, skills, evidence, calendar, files=(), workspace="", plan=()):
+                def turn_bridge(cfg, skills, evidence, calendar, files=(), workspace="", plan=(), plan_mode=False):
                     selected_model = settings.make_model(cfg)
                     enabled = cfg.enabled_tools if cfg.tool_calling else []
-                    policy = TurnPolicy(enabled, skills, calendar, files, workspace, plan)
+                    policy = TurnPolicy(enabled, skills, calendar, files, workspace, plan, plan_mode)
                     custom = [t for t in custom_tools if t.name in enabled]
                     approval = (
                         {"save_note": {"allowed_decisions": ["approve", "reject"]}}
@@ -706,6 +706,7 @@ def build_app(model, database=":memory:"):
             ceiling = workspace_root()
             relative, directory, label = "", ceiling, ceiling.name
             plan_steps = []
+            planning = False
             stamp = now()
             zone = (
                 request.headers.get("X-Valet-Time-Zone")
@@ -734,6 +735,7 @@ def build_app(model, database=":memory:"):
                     directory = resolve_workspace(relative, ceiling)
                     label = relative or directory.name
                     plan_steps = accepted_plan(stored_config.get("plan"))
+                    planning = bool(stored_config.get("plan_mode"))
                     state = await app.state.graph.aget_state(config(thread))
                     mentions = resolve_mentions(
                         directory,
@@ -756,6 +758,7 @@ def build_app(model, database=":memory:"):
                 directory = resolve_workspace(relative, ceiling)
                 label = relative or directory.name
                 plan_steps = accepted_plan(props.get("plan"))
+                planning = plan_mode_flag(props.get("plan_mode"))
                 state = await app.state.graph.aget_state(config(thread))
                 mentions = resolve_mentions(
                     directory,
@@ -764,9 +767,9 @@ def build_app(model, database=":memory:"):
                     strict=True,
                 )
             calendar = TurnDate.at(turn_stamp, zone)
-            evidence = CallEvidence(skills, calendar, mentions, label, plan_steps)
+            evidence = CallEvidence(skills, calendar, mentions, label, plan_steps, planning)
             bridge = app.state.turn_bridge(
-                cfg, skills, evidence, calendar, mentions, label, plan_steps
+                cfg, skills, evidence, calendar, mentions, label, plan_steps, planning
             )
             async with transaction(db):
                 if not body.resume:
@@ -782,6 +785,7 @@ def build_app(model, database=":memory:"):
                                     "file_mentions": [item["path"] for item in mentions],
                                     "workspace": relative,
                                     "plan": plan_steps,
+                                    "plan_mode": planning,
                                 }
                             ),
                             json.dumps(skills, ensure_ascii=False),

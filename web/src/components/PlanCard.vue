@@ -9,7 +9,7 @@ const emit = defineEmits<{ confirm: []; cancel: [] }>()
 <template>
   <div class="rounded-xl border bg-background p-4">
     <div class="text-[13px] font-semibold">执行计划</div>
-    <p class="mt-0.5 text-xs text-muted-foreground">可以改。确认后才开始执行。</p>
+    <p class="mt-0.5 text-xs text-muted-foreground">可以改。确认后才会按这些步骤改文件。</p>
     <textarea
       v-model="steps"
       rows="5"
@@ -18,7 +18,7 @@ const emit = defineEmits<{ confirm: []; cancel: [] }>()
     />
     <div class="mt-3 flex flex-wrap gap-2">
       <Button size="sm" class="rounded-lg" :disabled="disabled" @click="emit('confirm')">开始执行</Button>
-      <Button size="sm" variant="outline" class="rounded-lg" :disabled="disabled" @click="emit('cancel')">取消</Button>
+      <Button size="sm" variant="outline" class="rounded-lg" :disabled="disabled" @click="emit('cancel')">留在计划里</Button>
     </div>
   </div>
 </template>
