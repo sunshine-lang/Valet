@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -324,6 +325,53 @@ class LabTests(unittest.TestCase):
                     [value],
                 )
                 self.assertEqual(len(snap["turns"]), 1)
+
+    def test_task_list_shows_each_threads_status_and_two_can_run(self):
+        arrived = threading.Semaphore(0)
+        release = threading.Event()
+
+        class Hold(ScriptedModel):
+            def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+                arrived.release()
+                if not release.wait(5):
+                    raise TimeoutError("task was not released")
+                return super()._generate(messages, stop, run_manager, **kwargs)
+
+        model = Hold(responses=[AIMessage(content="one"), AIMessage(content="two")])
+        with TestClient(build_app(model)) as client:
+            ids = [client.post("/api/agent/threads").json()["id"] for _ in range(2)]
+            before = {row["id"]: row["status"] for row in client.get("/api/agent/threads").json()}
+            self.assertIsNone(before[ids[0]])
+            errors = []
+
+            def run(thread, text):
+                try:
+                    self.events(
+                        client,
+                        thread,
+                        [{"id": "u", "role": "user", "content": text}],
+                    )
+                except Exception as exc:
+                    errors.append(exc)
+
+            workers = [
+                threading.Thread(target=run, args=pair)
+                for pair in zip(ids, ["first", "second"], strict=True)
+            ]
+            for worker in workers:
+                worker.start()
+            self.assertTrue(arrived.acquire(timeout=5))
+            self.assertTrue(arrived.acquire(timeout=5))
+            running = [
+                row["id"]
+                for row in client.get("/api/agent/threads").json()
+                if row["status"] == "running"
+            ]
+            release.set()
+            for worker in workers:
+                worker.join(timeout=10)
+        self.assertEqual(errors, [])
+        self.assertCountEqual(running, ids)
 
     def test_preview_keeps_saved_text_for_one_turn(self):
         class Message:

@@ -452,7 +452,16 @@ def build_app(model, database=":memory:"):
         return [
             dict(r)
             for r in app.state.db.execute(
-                "SELECT * FROM threads WHERE id LIKE 'ag-%' ORDER BY updated_at DESC"
+                """
+                SELECT threads.*, (
+                  SELECT status FROM turns
+                  WHERE thread = threads.id
+                  ORDER BY started_at DESC LIMIT 1
+                ) AS status
+                FROM threads
+                WHERE id LIKE 'ag-%'
+                ORDER BY updated_at DESC
+                """
             )
         ]
 

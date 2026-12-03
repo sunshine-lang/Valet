@@ -166,7 +166,7 @@ export const useChatStore = defineStore('chat', () => {
         if (!messages.value.some((item) => item.id === e.data.user_message.id)) messages.value.push(e.data.user_message)
         activeRunId.value = e.data.run.id
         pending.value = null
-        if (e.data.user_message.seq === 1) sessionsStore.refresh()
+        void sessionsStore.refresh()
         break
       case 'run.resumed':
         upsertRun(e.data.run)

@@ -6,6 +6,7 @@ import {
   ChevronsUpDownIcon,
   CircleHelpIcon,
   LibraryIcon,
+  LoaderCircleIcon,
   MessageSquareIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
@@ -14,10 +15,11 @@ import {
   Trash2Icon,
   TriangleAlertIcon,
 } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { formatCost, formatTokens } from '@/lib/format'
+import type { ChatSession, RunStatus } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
@@ -77,6 +79,32 @@ async function removeSession(id: string) {
   }
 }
 
+const TASK_STATUS: Record<RunStatus, string> = {
+  running: '进行中',
+  awaiting_confirmation: '待确认',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+}
+
+function taskStatus(session: ChatSession): RunStatus | null {
+  if (chat.sessionId === session.id && chat.pending) return 'awaiting_confirmation'
+  if (chat.sessionId === session.id && chat.busy) return 'running'
+  return session.status ?? null
+}
+
+let statusTimer: ReturnType<typeof setInterval> | undefined
+onMounted(() => {
+  statusTimer = setInterval(() => {
+    const active = sessions.sessions.some((session) => {
+      const status = taskStatus(session)
+      return status === 'running' || status === 'awaiting_confirmation'
+    })
+    if (active) void sessions.refresh()
+  }, 1500)
+})
+onUnmounted(() => clearInterval(statusTimer))
+
 const places = [
   { to: '/skills', label: '技能', icon: BlocksIcon },
   { to: '/knowledge', label: '知识库', icon: LibraryIcon },
@@ -122,11 +150,11 @@ const itemClass = (active: boolean) =>
       <RouterLink
         to="/"
         :class="cn(itemClass(route.path === '/'), collapsed && 'justify-center px-0')"
-        :title="collapsed ? '新对话' : undefined"
+        :title="collapsed ? '新任务' : undefined"
         @click="chat.reset()"
       >
         <SquarePenIcon class="size-4" />
-        <span v-if="!collapsed">新对话</span>
+        <span v-if="!collapsed">新任务</span>
       </RouterLink>
       <RouterLink
         v-for="item in places"
@@ -142,7 +170,7 @@ const itemClass = (active: boolean) =>
 
     <div :class="cn('mt-4 flex min-h-0 flex-1 flex-col', collapsed ? 'px-2' : 'px-3')">
       <div v-if="!collapsed" class="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground">
-        最近对话
+        任务
       </div>
       <div class="min-h-0 flex-1 space-y-0.5 overflow-y-auto pb-2">
         <div
@@ -152,12 +180,24 @@ const itemClass = (active: boolean) =>
         >
           <RouterLink
             :to="`/c/${s.id}`"
-            :title="s.title"
-            :class="cn(itemClass(route.params.id === s.id), collapsed ? 'justify-center px-0' : 'pr-8')"
+            :title="taskStatus(s) ? `${s.title} · ${TASK_STATUS[taskStatus(s)!]}` : s.title"
+            :class="cn(itemClass(route.params.id === s.id), 'h-auto items-start py-1.5', collapsed ? 'justify-center px-0' : 'pr-8')"
           >
-            <span v-if="collapsed" class="text-[12px] font-medium">{{ s.title.trim().slice(0, 1) || '…' }}</span>
-            <MessageSquareIcon v-else class="size-3.5 shrink-0 opacity-60" />
-            <span v-if="!collapsed" class="truncate">{{ s.title }}</span>
+            <LoaderCircleIcon v-if="!collapsed && taskStatus(s) === 'running'" class="mt-0.5 size-3.5 shrink-0 animate-spin" />
+            <span v-else-if="collapsed" class="text-[12px] font-medium">{{ s.title.trim().slice(0, 1) || '…' }}</span>
+            <MessageSquareIcon v-else class="mt-0.5 size-3.5 shrink-0 opacity-60" />
+            <span v-if="!collapsed" class="min-w-0">
+              <span class="block truncate">{{ s.title }}</span>
+              <span
+                v-if="taskStatus(s)"
+                :class="cn(
+                  'block text-[11px] leading-4',
+                  taskStatus(s) === 'failed' ? 'text-destructive' : 'text-muted-foreground',
+                )"
+              >
+                {{ TASK_STATUS[taskStatus(s)!] }}
+              </span>
+            </span>
           </RouterLink>
           <button
             v-if="!collapsed"
@@ -169,7 +209,7 @@ const itemClass = (active: boolean) =>
           </button>
         </div>
         <p v-if="!sessions.sessions.length && !collapsed" class="px-2.5 py-2 text-xs text-muted-foreground">
-          还没有对话
+          还没有任务
         </p>
       </div>
     </div>

@@ -151,6 +151,7 @@ export interface ChatSession {
   updated_at: string
   permission_mode?: 'ask' | 'assist' | 'full'
   workspace?: string
+  status?: RunStatus | null
 }
 
 export interface WorkspaceDirectory {
