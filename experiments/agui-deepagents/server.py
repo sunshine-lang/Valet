@@ -28,6 +28,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import BaseModel, Field
 
+from workspace_backend import WorkspaceFiles, disk_preview, restore_disk
 from mentions import (
     list_mentionable,
     resolve_mentions,
@@ -172,7 +173,7 @@ def _file_preview(path, data):
     }
 
 
-def files_written_in_turn(state, user_id):
+def files_written_in_turn(state, user_id, root=None):
     """Files a turn successfully wrote or edited. None when that turn is absent."""
     messages = list(state.values.get("messages") or [])
     start = None
@@ -213,6 +214,11 @@ def files_written_in_turn(state, user_id):
         data = stored.get(path)
         if isinstance(data, dict):
             previews.append(_file_preview(path, data))
+            continue
+        if root is not None:
+            shown = disk_preview(root, path, PREVIEW_LIMIT)
+            if shown is not None:
+                previews.append(shown)
     return previews
 
 
@@ -350,12 +356,14 @@ def build_app(model, database=":memory:"):
                 app.state.settings, app.state.catalog = settings, catalog
                 app.state.graph, app.state.db = graph, db
 
-                def turn_bridge(cfg, skills, evidence, calendar, files=(), workspace="", permission="assist"):
+                def turn_bridge(cfg, skills, evidence, calendar, files=(), workspace="", permission="assist", root=None):
                     selected_model = settings.make_model(cfg)
                     enabled = cfg.enabled_tools if cfg.tool_calling else []
                     policy = TurnPolicy(enabled, skills, calendar, files, workspace)
                     custom = [t for t in custom_tools if t.name in enabled]
                     approval = approval_for(permission, enabled)
+                    journal = {}
+                    backend = WorkspaceFiles(root, journal) if root is not None else None
                     turn_graph = create_deep_agent(
                         model=selected_model,
                         tools=custom,
@@ -363,6 +371,7 @@ def build_app(model, database=":memory:"):
                         system_prompt=cfg.system_prompt,
                         checkpointer=saver,
                         interrupt_on=approval,
+                        backend=backend,
                         subagents=[
                             {
                                 **GENERAL_PURPOSE_SUBAGENT,
@@ -373,7 +382,7 @@ def build_app(model, database=":memory:"):
                             }
                         ],
                     )
-                    return LangGraphAgent(
+                    agent = LangGraphAgent(
                         name="lab",
                         graph=turn_graph,
                         config={
@@ -384,6 +393,8 @@ def build_app(model, database=":memory:"):
                         enable_legacy_on_interrupt_event=False,
                         emit_raw_events=False,
                     )
+                    agent.disk_journal = journal
+                    return agent
 
                 app.state.turn_bridge = turn_bridge
                 # A crash between the graph checkpoint and the UI index must not lose an approval.
@@ -651,8 +662,12 @@ def build_app(model, database=":memory:"):
         ).fetchone()
         if not session:
             raise HTTPException(404, "会话不存在")
+        row = app.state.db.execute(
+            "SELECT workspace FROM threads WHERE id=?", (thread,)
+        ).fetchone()
+        root = resolve_workspace((row["workspace"] if row else "") or "", workspace_root())
         state = await app.state.graph.aget_state(config(thread))
-        files = files_written_in_turn(state, user)
+        files = files_written_in_turn(state, user, root)
         if files is None:
             raise HTTPException(404, "这一轮不存在")
         return {"files": files}
@@ -746,6 +761,13 @@ def build_app(model, database=":memory:"):
                 update[path] = None
         if update:
             await app.state.graph.aupdate_state(config(record["thread"]), {"files": update})
+        saved_workspace = db.execute(
+            "SELECT workspace FROM threads WHERE id=?", (record["thread"],)
+        ).fetchone()
+        restore_disk(
+            resolve_workspace((saved_workspace["workspace"] if saved_workspace else "") or "", workspace_root()),
+            before.get("disk") or {},
+        )
         async with transaction(db):
             for (call_id,) in db.execute(
                 "SELECT call_id FROM notes WHERE thread=?", (record["thread"],)
@@ -971,7 +993,7 @@ def build_app(model, database=":memory:"):
             calendar = TurnDate.at(turn_stamp, zone)
             evidence = CallEvidence(skills, calendar, mentions, label)
             bridge = app.state.turn_bridge(
-                cfg, skills, evidence, calendar, mentions, label, permission
+                cfg, skills, evidence, calendar, mentions, label, permission, directory
             )
             async with transaction(db):
                 if not body.resume and not continuing:
@@ -1082,6 +1104,19 @@ def build_app(model, database=":memory:"):
                 finally:
                     try:
                         async with transaction(db):
+                            journal = getattr(bridge, "disk_journal", None) or {}
+                            row = db.execute(
+                                "SELECT before FROM turn_checkpoint WHERE turn=?", (turn,)
+                            ).fetchone()
+                            if row and journal:
+                                before = json.loads(row["before"])
+                                disk = before.setdefault("disk", {})
+                                for path, prior in journal.items():
+                                    disk.setdefault(path, prior)
+                                db.execute(
+                                    "UPDATE turn_checkpoint SET before=? WHERE turn=?",
+                                    (json.dumps(before, ensure_ascii=False), turn),
+                                )
                             db.executemany(
                                 "INSERT OR REPLACE INTO model_calls VALUES(?,?,?)",
                                 [

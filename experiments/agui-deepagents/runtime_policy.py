@@ -94,7 +94,7 @@ class TurnPolicy(AgentMiddleware):
         if self.workspace:
             system = append_to_system_message(
                 system,
-                f"工作目录：{self.workspace}。点名的项目文件只来自这个目录，不能读取目录之外的文件。",
+                f"工作目录：{self.workspace}。文件工具里的 /路径 都写在这个目录里面，不能读到或写到目录外面。点名的项目文件也只来自这里。",
             )
         if self.files:
             blocks = []

@@ -1,6 +1,6 @@
 # Valet · AG-UI 实验页
 
-实验页使用原来的 Valet 对话壳。浏览器通过 AG-UI 连接本目录的 FastAPI，由官方 LangGraph 适配器运行 Deep Agents。对话、模型和技能都不经过主后端 `services/agent-api`。
+实验页使用原来的 Valet 对话壳。浏览器通过 AG-UI 连接本目录的 FastAPI，由官方 LangGraph 适配器运行 Deep Agents。对话、模型和技能都不经过主后端 `services/agent-api`。文件工具写进当前选中的工作目录，路径不能离开这个目录；点文件和密钥不会被读写。
 
 ## 运行
 

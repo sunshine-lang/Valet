@@ -24,6 +24,18 @@ class ScriptedModel(FakeMessagesListChatModel):
 
 
 class LabTests(unittest.TestCase):
+    def setUp(self):
+        self._workspace = tempfile.TemporaryDirectory()
+        self._previous_workspace = os.environ.get("LAB_WORKSPACE")
+        os.environ["LAB_WORKSPACE"] = self._workspace.name
+
+    def tearDown(self):
+        if self._previous_workspace is None:
+            os.environ.pop("LAB_WORKSPACE", None)
+        else:
+            os.environ["LAB_WORKSPACE"] = self._previous_workspace
+        self._workspace.cleanup()
+
     def events(self, client, thread, messages, **extra):
         response = client.post(
             "/api/agent",
@@ -200,6 +212,30 @@ class LabTests(unittest.TestCase):
             other = client.put("/api/agent/config", json=cfg)
             self.assertEqual(other.status_code, 200)
             self.assertFalse(other.json()["config"]["api_key_set"])
+
+    def test_secret_file_is_not_written(self):
+        model = ScriptedModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "env",
+                            "name": "write_file",
+                            "args": {"file_path": "/.env", "content": "SECRET=1"},
+                        }
+                    ],
+                ),
+                AIMessage(content="没写成"),
+            ]
+        )
+        with TestClient(build_app(model)) as client:
+            self.events(
+                client,
+                "secret-file",
+                [{"id": "u", "role": "user", "content": "写密钥"}],
+            )
+            self.assertFalse((Path(os.environ["LAB_WORKSPACE"]) / ".env").exists())
 
     def test_ask_permission_pauses_before_a_write(self):
         model = ScriptedModel(
@@ -535,7 +571,8 @@ class LabTests(unittest.TestCase):
         )
         self.assertEqual(second.status_code, 200, second.text)
         saved = {item["path"]: item for item in second.json()["files"]}
-        self.assertEqual(set(saved), {"/notes/preview.txt", "/notes/other.md"})
+        self.assertEqual(set(saved), {"/notes/preview.txt", "/notes/other.md", "/relative.txt"})
+        self.assertEqual(saved["/relative.txt"]["content"], "不要")
         self.assertEqual(saved["/notes/preview.txt"]["content"], "第二版\n")
         self.assertEqual(saved["/notes/other.md"]["content"], "另一份")
         self.assertFalse(saved["/notes/preview.txt"]["truncated"])
@@ -602,7 +639,7 @@ class LabTests(unittest.TestCase):
                     params={"q": "preview", "thread": "mention-thread"},
                 ).json()
                 self.assertIn(
-                    "/notes/preview.txt", [item["path"] for item in named["files"]]
+                    "notes/preview.txt", [item["path"] for item in named["files"]]
                 )
                 self.events(
                     client,
@@ -779,6 +816,10 @@ class LabTests(unittest.TestCase):
                 ).json()["files"][0]["content"],
                 "第一版",
             )
+            desk = Path(os.environ["LAB_WORKSPACE"])
+            self.assertTrue((desk / "notes" / "a.txt").is_file())
+            self.assertEqual((desk / "notes" / "a.txt").read_text(encoding="utf-8"), "第一版")
+            self.assertFalse((desk / "notes" / "b.txt").exists())
             self.assertTrue(
                 client.get("/api/agent/threads/undo-thread").json()["turns"][1]["undone"]
             )

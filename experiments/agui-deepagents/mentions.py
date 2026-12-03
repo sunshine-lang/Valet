@@ -101,6 +101,18 @@ def workspace_listing(path: Path, ceiling: Path):
     }
 
 
+def forbidden_file(path: str) -> bool:
+    """Dot paths, secrets, and skipped directories stay out of file tools."""
+    if not isinstance(path, str) or not path or "\\" in path:
+        return True
+    parts = [part for part in path.split("/") if part]
+    if not parts:
+        return True
+    if any(part in (".", "..") or part.startswith(".") or part in SKIP_DIRS for part in parts):
+        return True
+    return _secret_name(parts[-1]) or _binary_name(parts[-1])
+
+
 def _secret_name(name: str) -> bool:
     lowered = name.lower()
     return (
@@ -203,8 +215,15 @@ def resolve_mentions(root: Path, names, virtual: dict | None, *, strict: bool):
         if raw.startswith("/"):
             data = stored.get(raw)
             if not isinstance(data, dict) or _secret_name(Path(raw).name):
-                if strict:
-                    raise HTTPException(422, f"文件不在本对话中：{raw}")
+                try:
+                    path = _project_file(root, raw.lstrip("/"))
+                except HTTPException:
+                    if strict:
+                        raise HTTPException(422, f"文件不在本对话中：{raw}") from None
+                    continue
+                if path.stat().st_size > 1_000_000:
+                    raise HTTPException(422, f"文件太大：{raw}")
+                chosen.append(_text_from_bytes(raw, path.read_bytes()))
                 continue
             try:
                 text = file_data_to_string(data)
