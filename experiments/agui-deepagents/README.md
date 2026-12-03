@@ -60,7 +60,7 @@ pnpm install --frozen-lockfile
 pnpm dev:agui
 ```
 
-打开 <http://127.0.0.1:5312/> 并新建聊天。这个地址在 `agui` 模式下加载实验聊天台，使用 shadcn/vue 的 Message、Bubble、Message Scroller、Input Group、Trace 和 Item，不再渲染旧的 Valet 侧栏和对话页。Vue 使用 AG-UI HttpAgent 向 `POST /api/agent` 发请求，本机 Vite 将这条路径原样代理到 8311。新聊天 URL 中的 `ag-…` 就是 Deep Agents 的 threadId。每次发送和恢复审批各有独立 runId。刷新时，页面从 8311 读取已保存的消息和审批；旧 Valet 会话可继续查阅。在原页面的模型菜单、工具设置和技能选择器中配置运行；本实验仍仅支持文本输入。
+打开 <http://127.0.0.1:5312/> 并新建聊天。这个地址仍使用原来的 Valet 对话页，只是通过 AG-UI HttpAgent 向 `POST /api/agent` 发请求，本机 Vite 将这条路径原样代理到 8311。新聊天 URL 中的 `ag-…` 就是 Deep Agents 的 threadId。每次发送和恢复审批各有独立 runId。刷新时，页面从 8311 读取已保存的消息和审批；旧 Valet 会话可继续查阅。在原页面的模型菜单、工具设置和技能选择器中配置运行；本实验仍仅支持文本输入。
 
 在同一聊天里先给模型一个暗号，再让它复述或使用上轮信息调用工具。要求保存一条便签，出现审批卡后刷新，然后停止并用原命令、同一数据库重启 8311。再打开相同聊天 URL，批准或拒绝。已消费的 interruptId 再次提交应返回 HTTP 409。检查工具实际调用次数可在实验目录运行：
 
