@@ -5,7 +5,6 @@ import {
   ChevronDownIcon,
   ChevronsUpDownIcon,
   CircleHelpIcon,
-  LibraryIcon,
   LoaderCircleIcon,
   MessageSquareIcon,
   PanelLeftCloseIcon,
@@ -109,7 +108,6 @@ onUnmounted(() => clearInterval(statusTimer))
 const places = [
   { to: '/skills', label: '技能', icon: BlocksIcon },
   ...(directMode ? [] : [
-    { to: '/knowledge', label: '知识库', icon: LibraryIcon },
     { to: '/schedules', label: '定时任务', icon: CalendarClockIcon },
   ]),
 ]
