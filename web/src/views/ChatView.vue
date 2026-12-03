@@ -87,8 +87,8 @@ const PROBES = [
 
 const emptyPlaceholder = computed(() =>
   sessions.llmConfigured === false
-    ? '配置模型后即可开始对话…'
-    : previewPrompt.value ? '' : '问点什么，或者指向下面的推荐任务看看提示…',
+    ? '配置模型后即可写任务'
+    : previewPrompt.value ? '' : '写一句要完成的任务',
 )
 
 const composerPlaceholder = computed(() => {
@@ -337,7 +337,7 @@ watch(
     <div class="flex w-full flex-1 flex-col items-center justify-center py-12">
       <AgentOrb />
       <h2 class="mt-7 text-2xl font-semibold tracking-tight">想让 {{ agentName }} 做什么？</h2>
-      <p class="mt-2 text-sm text-muted-foreground">通用智能体调试台：跑通主循环、工具调用和全链路追踪。</p>
+      <p class="mt-2 text-sm text-muted-foreground">写一句任务。模型和权限在下面选择。</p>
       <div class="mt-8 w-full max-w-2xl">
         <ModelSetupNotice v-if="sessions.llmConfigured === false" class="mb-4" />
         <Composer
