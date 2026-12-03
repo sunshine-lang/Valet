@@ -45,7 +45,7 @@ npm run dev
 | 保存便签：明天检查构建 | 出现待保存内容，点击批准后写入本次会话的内存 |
 | 保存便签：这个操作要拒绝 | 点击拒绝后，后端跳过工具，模型收到拒绝结果 |
 
-审批使用 Deep Agents 的 `interrupt_on`。页面通过 AG-UI 的 interrupt ID 恢复同一次等待，并将决定传给后端。服务将 LangGraph 检查点、审批关联和便签存入本实验目录的 `.valet/agent.sqlite3`。可用 `LAB_STATE_DB` 指定绝对路径。单进程启动；独立示例页面刷新会创建临时聊天，原聊天页的会话 URL 支持刷新恢复。实验仅供本机单用户使用。Langfuse 的三个环境变量保留在模板中，目前没有加载 SDK 或注册回调。
+审批使用 Deep Agents 的 `interrupt_on`。页面通过 AG-UI 的 interrupt ID 恢复同一次等待，并将决定传给后端。服务将 LangGraph 检查点、审批关联和便签存入本实验目录的 `.valet/agent.sqlite3`。可用 `LAB_STATE_DB` 指定绝对路径。单进程启动；独立示例页面刷新会创建临时聊天，原聊天页的会话 URL 支持刷新恢复。实验仅供本机单用户使用。
 
 ## 验证
 

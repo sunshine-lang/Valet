@@ -107,14 +107,15 @@
 
 ## 证据索引
 
-- [工具页截图](qa/harness-tools-2026-10-21/01-tools.png)
-- [文件检索截图](qa/harness-tools-2026-10-21/02-files.png)、[实际调用与结果](qa/harness-tools-2026-10-21/02-files.json)
+浏览器截图已从仓库移除。下面保留当时的调用记录和核对结果。
+
+- [文件检索的实际调用与结果](qa/harness-tools-2026-10-21/02-files.json)
 - [分页读取实际结果](qa/harness-tools-2026-10-21/03-read-pages.json)
-- [网页成功路径](qa/harness-tools-2026-10-21/04-web-success.json)、[网页失败卡片截图](qa/harness-tools-2026-10-21/05-web-errors.png)
-- [命令确认卡](qa/harness-tools-2026-10-21/06-command-pending.png)、[拒绝后的结果](qa/harness-tools-2026-10-21/07-command-rejected.json)
-- [后台进程](qa/harness-tools-2026-10-21/09-background-started.png)、[EOF 后完成](qa/harness-tools-2026-10-21/13-process-eof.json)
+- [网页成功路径](qa/harness-tools-2026-10-21/04-web-success.json)
+- [拒绝后的结果](qa/harness-tools-2026-10-21/07-command-rejected.json)
+- [EOF 后完成](qa/harness-tools-2026-10-21/13-process-eof.json)
 - [退出码和超时](qa/harness-tools-2026-10-21/14-command-errors.json)、[主动终止](qa/harness-tools-2026-10-21/15-process-terminated.json)
-- [取消追踪截图](qa/harness-tools-2026-10-21/17-cancel-trace.png)、[PID 与追踪核对](qa/harness-tools-2026-10-21/18-lifecycle-checks.json)
+- [PID 与追踪核对](qa/harness-tools-2026-10-21/18-lifecycle-checks.json)
 - [删除会话前后核对](qa/harness-tools-2026-10-21/21-delete-checks.json)
 
 ## 中断及结束状态
