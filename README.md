@@ -155,7 +155,7 @@ flowchart LR
 
 - **工具**放在 [`tools/`](services/agent-api/src/agent_api/tools/)，继承 `Tool`，用 Pydantic 定义 `Args`，实现 `run()`，再加入注册表。同一份参数定义用于模型 JSON Schema 和服务端校验。
 - **内置技能**放在 `skills/builtin/`，启动时可用。
-- **市场技能**放在 `skills/market/`，安装后使用。
+- **市场技能**放在 `skills/market/`，安装后使用。当前收录 [Taste Skill](skills/market/design-taste-frontend/SKILL.md)（`design-taste-frontend`），用来做公司官网并在浏览器里验收。
 - **用户技能**写入 `data/skills/`，支持 ZIP 导入，也可通过 `create_skill` 创建。
 - 系统提示中只列技能名和使用时机；模型通过 `read_skill` 按需读取全文。输入框选中的技能正文只注入当前一轮。
 
