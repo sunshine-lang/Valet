@@ -252,6 +252,19 @@ function isLive(g: RunGroup) {
   return !!g.run && g.run.id === chat.activeRunId
 }
 
+function isLatest(g: RunGroup) {
+  const last = groups.value.at(-1)
+  return !!last && last.key === g.key
+}
+
+function canUndo(g: RunGroup) {
+  return isLatest(g) && !!g.run && !g.run.undone && !chat.busy && (g.run.status === 'completed' || g.run.status === 'cancelled')
+}
+
+function canContinue(g: RunGroup) {
+  return isLatest(g) && !!g.run && !g.run.undone && !chat.busy && (g.run.status === 'cancelled' || g.run.status === 'failed')
+}
+
 function isWorking(g: RunGroup) {
   if (isLive(g)) return true
   const status = g.run?.status
@@ -282,7 +295,10 @@ const localFiles = computed(() => {
   )
 })
 
-const previewFiles = computed(() => mergePreviews(localFiles.value, serverFiles.value))
+const previewFiles = computed(() => {
+  if (groups.value.at(-1)?.run?.undone) return []
+  return mergePreviews(localFiles.value, serverFiles.value)
+})
 const previewKey = computed(() => previewFiles.value.map((file) => file.path).join('|'))
 const panelOpen = computed(() => previewFiles.value.length > 0 && previewDismissed.value !== previewKey.value)
 const currentPreview = computed(() => previewFiles.value.find((file) => file.path === selectedPreview.value)?.path
@@ -571,6 +587,26 @@ watch(
               >
                 {{ g.run.error }}
               </p>
+
+              <div v-if="canUndo(g) || canContinue(g)" class="flex flex-wrap gap-2 pt-1">
+                <button
+                  v-if="canUndo(g)"
+                  type="button"
+                  class="rounded-lg bg-muted px-2.5 py-1 text-xs hover:bg-muted/70"
+                  @click="chat.undoTurn(g.run!.id)"
+                >
+                  撤销本轮
+                </button>
+                <button
+                  v-if="canContinue(g)"
+                  type="button"
+                  class="rounded-lg bg-muted px-2.5 py-1 text-xs hover:bg-muted/70"
+                  @click="chat.continueTurn(g.run!.id)"
+                >
+                  从这里继续
+                </button>
+              </div>
+              <p v-if="g.run?.undone" class="text-[11.5px] text-muted-foreground">这一轮的文件改动已撤销</p>
 
               <div v-if="g.run && !isLive(g)" class="flex flex-wrap items-center gap-2 pt-1 text-[11.5px] text-muted-foreground">
                 <StatusBadge v-if="g.run.status !== 'completed' || g.run.stop_reason !== 'final_answer'" :status="g.run.status" />

@@ -724,6 +724,224 @@ class LabTests(unittest.TestCase):
             "看里面",
         )
 
+    def test_undo_restores_the_latest_turn_and_finished_turn_cannot_continue(self):
+        model = ScriptedModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "w1",
+                            "name": "write_file",
+                            "args": {"file_path": "/notes/a.txt", "content": "第一版"},
+                        }
+                    ],
+                ),
+                AIMessage(content="写好了"),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "w2",
+                            "name": "write_file",
+                            "args": {"file_path": "/notes/b.txt", "content": "第二份"},
+                        }
+                    ],
+                ),
+                AIMessage(content="又写了"),
+            ]
+        )
+        with TestClient(build_app(model)) as client:
+            self.events(
+                client,
+                "undo-thread",
+                [{"id": "u1", "role": "user", "content": "写第一份"}],
+            )
+            self.events(
+                client,
+                "undo-thread",
+                [{"id": "u2", "role": "user", "content": "写第二份"}],
+            )
+            snap = client.get("/api/agent/threads/undo-thread").json()
+            first, second = snap["turns"][0]["id"], snap["turns"][1]["id"]
+            self.assertEqual(
+                client.post(f"/api/agent/runs/{first}/undo").status_code, 409
+            )
+            kept = client.get(
+                "/api/agent/threads/undo-thread/files", params={"user": "u1"}
+            ).json()["files"]
+            self.assertEqual(kept[0]["content"], "第一版")
+            undone = client.post(f"/api/agent/runs/{second}/undo")
+            self.assertEqual(undone.status_code, 200, undone.text)
+            self.assertEqual(
+                client.get(
+                    "/api/agent/threads/undo-thread/files", params={"user": "u2"}
+                ).json()["files"],
+                [],
+            )
+            self.assertEqual(
+                client.get(
+                    "/api/agent/threads/undo-thread/files", params={"user": "u1"}
+                ).json()["files"][0]["content"],
+                "第一版",
+            )
+            self.assertTrue(
+                client.get("/api/agent/threads/undo-thread").json()["turns"][1]["undone"]
+            )
+            self.assertEqual(
+                client.post(f"/api/agent/runs/{second}/undo").status_code, 409
+            )
+            blocked = client.post(
+                "/api/agent",
+                json={
+                    "threadId": "undo-thread",
+                    "runId": "continue-finished",
+                    "messages": [{"id": "u2", "role": "user", "content": "写第二份"}],
+                    "tools": [],
+                    "context": [],
+                    "state": {},
+                    "forwardedProps": {"continue_from": second},
+                },
+            )
+            self.assertEqual(blocked.status_code, 409)
+
+    def test_undo_removes_a_note_saved_during_the_turn(self):
+        model = ScriptedModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "save1",
+                            "name": "save_note",
+                            "args": {"text": "记一下"},
+                        }
+                    ],
+                ),
+                AIMessage(content="已保存"),
+            ]
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            db = Path(folder) / "agent.db"
+            with TestClient(build_app(model, db)) as client:
+                paused = self.events(
+                    client,
+                    "note-undo",
+                    [{"id": "u", "role": "user", "content": "保存"}],
+                )
+                interrupt = paused[-1]["outcome"]["interrupts"][0]
+                self.events(
+                    client,
+                    "note-undo",
+                    [],
+                    resume=[
+                        {
+                            "interruptId": interrupt["id"],
+                            "status": "resolved",
+                            "payload": {"decisions": [{"type": "approve"}]},
+                        }
+                    ],
+                )
+                with sqlite3.connect(db) as verifier:
+                    self.assertEqual(
+                        verifier.execute("SELECT text FROM notes").fetchone()[0],
+                        "记一下",
+                    )
+                turn = client.get("/api/agent/threads/note-undo").json()["turns"][0]["id"]
+                undone = client.post(f"/api/agent/runs/{turn}/undo")
+                self.assertEqual(undone.status_code, 200, undone.text)
+            with sqlite3.connect(db) as verifier:
+                self.assertIsNone(verifier.execute("SELECT text FROM notes").fetchone())
+
+    def test_cancelled_turn_continues_from_the_pending_node(self):
+        arrived = threading.Semaphore(0)
+        release = threading.Event()
+
+        class Hold(ScriptedModel):
+            def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+                arrived.release()
+                if not release.wait(5):
+                    raise TimeoutError("task was not released")
+                return super()._generate(messages, stop, run_manager, **kwargs)
+
+        model = Hold(
+            responses=[AIMessage(content="第一次"), AIMessage(content="续上了")]
+        )
+        with TestClient(build_app(model)) as client:
+            thread = client.post("/api/agent/threads").json()["id"]
+            errors = []
+            captured = []
+
+            def run():
+                try:
+                    response = client.post(
+                        "/api/agent",
+                        json={
+                            "threadId": thread,
+                            "runId": str(uuid4()),
+                            "messages": [{"id": "u", "role": "user", "content": "慢一点"}],
+                            "state": {},
+                            "context": [],
+                            "tools": [],
+                            "forwardedProps": {},
+                        },
+                        headers={"Accept": "text/event-stream"},
+                    )
+                    response.raise_for_status()
+                    captured.append(response.text)
+                except Exception as exc:
+                    errors.append(exc)
+
+            worker = threading.Thread(target=run)
+            worker.start()
+            self.assertTrue(arrived.acquire(timeout=5))
+            turn = client.get(f"/api/agent/threads/{thread}").json()["turns"][0]["id"]
+            self.assertTrue(
+                client.post(f"/api/agent/runs/{turn}/cancel").json()["cancelled"]
+            )
+            release.set()
+            worker.join(timeout=10)
+            self.assertEqual(errors, [])
+            streamed = [
+                json.loads(line[5:])
+                for line in captured[0].splitlines()
+                if line.startswith("data:")
+            ]
+            kinds = [(item["type"], item.get("stepName")) for item in streamed]
+            self.assertLess(
+                kinds.index(("STEP_STARTED", "model")),
+                kinds.index(("STEP_FINISHED", "model")),
+            )
+            self.assertLess(
+                kinds.index(("STEP_FINISHED", "model")),
+                len(kinds) - 1,
+            )
+            self.assertEqual(streamed[-1]["type"], "RUN_FINISHED")
+            self.assertEqual(streamed[-1]["outcome"]["type"], "cancelled")
+            stopped = client.get(f"/api/agent/threads/{thread}").json()
+            self.assertEqual(stopped["turns"][0]["status"], "cancelled")
+            self.events(
+                client,
+                thread,
+                [{"id": "u", "role": "user", "content": "慢一点"}],
+                forwardedProps={"continue_from": turn},
+            )
+            recovered = client.get(f"/api/agent/threads/{thread}").json()
+            self.assertEqual([item["id"] for item in recovered["turns"]], [turn])
+            self.assertEqual(recovered["turns"][0]["status"], "completed")
+            self.assertEqual(
+                [item["content"] for item in recovered["messages"] if item["role"] == "user"],
+                ["慢一点"],
+            )
+            self.assertEqual(
+                [
+                    item["content"]
+                    for item in recovered["messages"]
+                    if item["role"] == "assistant"
+                ],
+                ["续上了"],
+            )
+
     def test_chat_and_readonly_tool(self):
         model = ScriptedModel(
             responses=[

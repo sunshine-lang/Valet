@@ -74,7 +74,7 @@ export const useChatStore = defineStore('chat', () => {
     toast.error(error instanceof Error ? error.message : '连接中断，请稍后重试')
   }
 
-  async function runDirect(id: string, run: Run, input: Message | null) {
+  async function runDirect(id: string, run: Run, input: Message | null, continueFrom = '') {
     clearTimeout(refreshTimer)
     const resume = input ? undefined : direct.decisions(reviews, choices)
     activeRunId.value = run.id
@@ -85,6 +85,7 @@ export const useChatStore = defineStore('chat', () => {
         step => receive({ event: 'step.updated', data: step }),
         text => receive({ event: 'message.delta', data: { run_id: run.id, text } }),
         workspace.value,
+        continueFrom,
       )
     } catch (error) {
       showError(error)
@@ -280,6 +281,26 @@ export const useChatStore = defineStore('chat', () => {
     await consume(id, stream)
   }
 
+  async function undoTurn(runId: string) {
+    const id = sessionId.value
+    if (!id || busy.value) return
+    try {
+      await direct.agentRequest('/runs/' + runId + '/undo', { method: 'POST' })
+      await restoreDirect(id)
+      void sessionsStore.refresh()
+    } catch (error) {
+      showError(error)
+    }
+  }
+
+  async function continueTurn(runId: string) {
+    const id = sessionId.value
+    const run = runsById.value[runId]
+    const input = messages.value.find((item) => item.role === 'user' && item.run_id === runId) ?? null
+    if (!id || !run || !input || busy.value) return
+    return runDirect(id, run, input, runId)
+  }
+
   async function confirm(choice: 'once' | 'session' | 'reject') {
     const p = pending.value
     const id = sessionId.value
@@ -330,6 +351,8 @@ export const useChatStore = defineStore('chat', () => {
     open,
     ensureSession,
     send,
+    undoTurn,
+    continueTurn,
     confirm,
     cancel,
     setFeedback,

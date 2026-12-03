@@ -123,6 +123,7 @@ export interface Run {
   ended_at: string | null
   duration_ms: number | null
   session_title?: string
+  undone?: boolean
 }
 
 export interface Step {

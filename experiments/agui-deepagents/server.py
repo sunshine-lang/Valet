@@ -40,6 +40,80 @@ from runtime_policy import CallEvidence, RuntimeSettings, TurnDate, TurnPolicy
 load_dotenv()
 
 
+class OpenActivity:
+    """Events the client still considers open, so a cancel can close them."""
+
+    def __init__(self):
+        self.steps = []
+        self.text = []
+        self.tools = []
+        self.reasoning_messages = []
+        self.reasoning = []
+        self.subagents = []
+
+    def see(self, event):
+        kind = event.type
+        sub = getattr(event, "subagent_run_id", None)
+        if kind == "STEP_STARTED":
+            self.steps.append((sub, event.step_name))
+        elif kind == "STEP_FINISHED":
+            self._drop(self.steps, (sub, event.step_name))
+        elif kind == "TEXT_MESSAGE_START":
+            self.text.append((sub, event.message_id))
+        elif kind == "TEXT_MESSAGE_END":
+            self._drop(self.text, (sub, event.message_id))
+        elif kind == "TOOL_CALL_START":
+            self.tools.append((sub, event.tool_call_id))
+        elif kind == "TOOL_CALL_END":
+            self._drop(self.tools, (sub, event.tool_call_id))
+        elif kind == "REASONING_MESSAGE_START":
+            self.reasoning_messages.append((sub, event.message_id))
+        elif kind == "REASONING_MESSAGE_END":
+            self._drop(self.reasoning_messages, (sub, event.message_id))
+        elif kind == "REASONING_START":
+            self.reasoning.append((sub, event.message_id))
+        elif kind == "REASONING_END":
+            self._drop(self.reasoning, (sub, event.message_id))
+        elif kind == "SUBAGENT_STARTED":
+            self.subagents.append(event.subagent_run_id)
+        elif kind in ("SUBAGENT_FINISHED", "SUBAGENT_ERROR"):
+            self._drop(self.subagents, event.subagent_run_id)
+
+    @staticmethod
+    def _drop(bucket, key):
+        try:
+            bucket.remove(key)
+        except ValueError:
+            pass
+
+    def close(self):
+        from ag_ui.core import (
+            ReasoningEndEvent,
+            ReasoningMessageEndEvent,
+            StepFinishedEvent,
+            SubagentFinishedEvent,
+            TextMessageEndEvent,
+            ToolCallEndEvent,
+        )
+
+        events = []
+        for sub, tool_call_id in reversed(self.tools):
+            events.append(ToolCallEndEvent(tool_call_id=tool_call_id, subagent_run_id=sub))
+        for sub, message_id in reversed(self.text):
+            events.append(TextMessageEndEvent(message_id=message_id, subagent_run_id=sub))
+        for sub, message_id in reversed(self.reasoning_messages):
+            events.append(
+                ReasoningMessageEndEvent(message_id=message_id, subagent_run_id=sub)
+            )
+        for sub, message_id in reversed(self.reasoning):
+            events.append(ReasoningEndEvent(message_id=message_id, subagent_run_id=sub))
+        for sub, name in reversed(self.steps):
+            events.append(StepFinishedEvent(step_name=name, subagent_run_id=sub))
+        for sub_id in reversed(self.subagents):
+            events.append(SubagentFinishedEvent(subagent_run_id=sub_id))
+        return events
+
+
 class WorkspaceChoice(BaseModel):
     path: str = ""
 
@@ -214,6 +288,7 @@ def build_app(model, database=":memory:"):
           CREATE TABLE IF NOT EXISTS notes(thread TEXT, call_id TEXT, text TEXT, invocations INTEGER,
             PRIMARY KEY(thread, call_id));
           CREATE TABLE IF NOT EXISTS feedback(thread TEXT, message TEXT, value TEXT, PRIMARY KEY(thread,message));
+          CREATE TABLE IF NOT EXISTS turn_checkpoint(turn TEXT PRIMARY KEY, before TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0);
         """)
         columns = {row[1] for row in db.execute("PRAGMA table_info(threads)")}
         if "workspace" not in columns:
@@ -409,6 +484,10 @@ def build_app(model, database=":memory:"):
                 item["name"] for item in json.loads(row.pop("skills") or "[]")
             ]
             row["file_mentions"] = list((row["config_snapshot"] or {}).get("file_mentions") or [])
+            checkpoint = db.execute(
+                "SELECT undone FROM turn_checkpoint WHERE turn=?", (row["id"],)
+            ).fetchone()
+            row["undone"] = bool(checkpoint["undone"]) if checkpoint else False
             row["model_calls"] = [
                 json.loads(c[0])
                 for c in db.execute(
@@ -576,6 +655,84 @@ def build_app(model, database=":memory:"):
             task.cancel()
         return {"cancelled": bool(task)}
 
+    async def finished_step(graph, thread):
+        """Name a node the latest checkpoint already ran, so AG-UI resumes `next`.
+
+        Continue mode only accepts a node that finished. The pending node is
+        still listed in `next`, and naming it makes AG-UI start over. The node
+        that led here is in the previous checkpoint's `next`.
+        """
+        history = []
+        async for snap in graph.aget_state_history(config(thread), limit=2):
+            history.append(snap)
+        if len(history) < 2 or not history[0].next:
+            return None
+        latest = history[0]
+        if (latest.metadata or {}).get("source") != "loop":
+            return None
+        for name in history[1].next or ():
+            if name and name not in latest.next and name != "__end__":
+                return name
+        return None
+
+    def file_snapshot(state):
+        files = {}
+        for path, data in (state.values.get("files") or {}).items():
+            if isinstance(path, str) and isinstance(data, dict):
+                files[path] = {
+                    key: data[key]
+                    for key in ("content", "encoding", "created_at", "modified_at")
+                    if key in data
+                }
+        return files
+
+    @app.post("/api/agent/runs/{turn}/undo")
+    async def undo_turn(turn: str):
+        db = app.state.db
+        record = db.execute("SELECT * FROM turns WHERE id=?", (turn,)).fetchone()
+        if not record:
+            raise HTTPException(404, "这一轮不存在")
+        if record["status"] == "running":
+            raise HTTPException(409, "这一轮还在执行")
+        latest = db.execute(
+            "SELECT id FROM turns WHERE thread=? ORDER BY started_at DESC LIMIT 1",
+            (record["thread"],),
+        ).fetchone()
+        if not latest or latest["id"] != turn:
+            raise HTTPException(409, "只能撤销最近一轮")
+        saved = db.execute(
+            "SELECT before, undone FROM turn_checkpoint WHERE turn=?", (turn,)
+        ).fetchone()
+        if not saved:
+            raise HTTPException(404, "这一轮没有检查点")
+        if saved["undone"]:
+            raise HTTPException(409, "这一轮已经撤销")
+        before = json.loads(saved["before"])
+        before_files = before.get("files") or {}
+        before_notes = set(before.get("notes") or [])
+        state = await app.state.graph.aget_state(config(record["thread"]))
+        current = file_snapshot(state)
+        update = {}
+        for path, data in before_files.items():
+            if current.get(path) != data:
+                update[path] = data
+        for path in current:
+            if path not in before_files:
+                update[path] = None
+        if update:
+            await app.state.graph.aupdate_state(config(record["thread"]), {"files": update})
+        async with transaction(db):
+            for (call_id,) in db.execute(
+                "SELECT call_id FROM notes WHERE thread=?", (record["thread"],)
+            ):
+                if call_id not in before_notes:
+                    db.execute(
+                        "DELETE FROM notes WHERE thread=? AND call_id=?",
+                        (record["thread"], call_id),
+                    )
+            db.execute("UPDATE turn_checkpoint SET undone=1 WHERE turn=?", (turn,))
+        return {"undone": True}
+
     @app.delete("/api/agent/threads/{thread}")
     async def delete_thread(thread: str):
         async with admission:
@@ -594,6 +751,10 @@ def build_app(model, database=":memory:"):
                 )
                 db.execute(
                     "DELETE FROM attempts WHERE turn IN (SELECT id FROM turns WHERE thread=?)",
+                    (thread,),
+                )
+                db.execute(
+                    "DELETE FROM turn_checkpoint WHERE turn IN (SELECT id FROM turns WHERE thread=?)",
                     (thread,),
                 )
                 for table in ("feedback", "notes", "turns"):
@@ -625,7 +786,35 @@ def build_app(model, database=":memory:"):
             state = await app.state.graph.aget_state(config(thread))
             pending = pending_reviews(state)
             rejected = []
-            if body.resume:
+            props = body.forwarded_props if isinstance(body.forwarded_props, dict) else {}
+            continue_from = props.get("continue_from") if not body.resume else None
+            continuing = False
+            node_name = None
+            if continue_from:
+                if not isinstance(continue_from, str):
+                    raise HTTPException(422, "检查点无效")
+                record = db.execute(
+                    "SELECT * FROM turns WHERE id=? AND thread=?",
+                    (continue_from, thread),
+                ).fetchone()
+                if not record:
+                    raise HTTPException(404, "这一轮不存在")
+                if record["status"] not in ("cancelled", "failed"):
+                    raise HTTPException(409, "这一轮不需要继续")
+                if pending:
+                    raise HTTPException(409, "请先处理待审批动作")
+                node_name = await finished_step(app.state.graph, thread)
+                if not node_name:
+                    raise HTTPException(409, "这一轮已经结束，没有可继续的位置")
+                if not body.messages or body.messages[-1].role != "user":
+                    raise HTTPException(422, "需要原来的用户消息")
+                user = body.messages[-1]
+                if user.id != record["user_id"]:
+                    raise HTTPException(422, "继续必须使用原来的消息")
+                turn = record["id"]
+                incoming = [user]
+                continuing = True
+            elif body.resume:
                 answers = {entry.interrupt_id: entry for entry in body.resume}
                 if (
                     len(answers) != len(body.resume)
@@ -685,8 +874,9 @@ def build_app(model, database=":memory:"):
                 request.headers.get("X-Valet-Time-Zone")
                 or settings.env.display_timezone
             )
+            checkpoint_before = None
             turn_stamp = stamp
-            if body.resume:
+            if body.resume or continuing:
                 turn_stamp = db.execute(
                     "SELECT started_at FROM turns WHERE id=?", (turn,)
                 ).fetchone()[0]
@@ -735,13 +925,25 @@ def build_app(model, database=":memory:"):
                     state.values.get("files") or {},
                     strict=True,
                 )
+                checkpoint_before = json.dumps(
+                    {
+                        "files": file_snapshot(state),
+                        "notes": [
+                            row[0]
+                            for row in db.execute(
+                                "SELECT call_id FROM notes WHERE thread=?", (thread,)
+                            )
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
             calendar = TurnDate.at(turn_stamp, zone)
             evidence = CallEvidence(skills, calendar, mentions, label)
             bridge = app.state.turn_bridge(
                 cfg, skills, evidence, calendar, mentions, label
             )
             async with transaction(db):
-                if not body.resume:
+                if not body.resume and not continuing:
                     db.execute(
                         "INSERT INTO turn_policy VALUES(?,?,?)",
                         (
@@ -773,6 +975,10 @@ def build_app(model, database=":memory:"):
                         "INSERT INTO turns VALUES(?,?,?,?,?,NULL,'running',NULL)",
                         (turn, thread, user.id, user.content, stamp),
                     )
+                    db.execute(
+                        "INSERT INTO turn_checkpoint(turn, before, undone) VALUES(?,?,0)",
+                        (turn, checkpoint_before or '{"files":{},"notes":[]}'),
+                    )
                 else:
                     db.execute(
                         "UPDATE turns SET status='running',ended_at=NULL WHERE id=?",
@@ -788,7 +994,7 @@ def build_app(model, database=":memory:"):
                     "state": {},
                     "tools": [],
                     "context": [],
-                    "forwarded_props": {},
+                    "forwarded_props": {"node_name": node_name} if node_name else {},
                 }
             )
             queue = asyncio.Queue()
@@ -796,9 +1002,11 @@ def build_app(model, database=":memory:"):
             encoder = EventEncoder(accept=request.headers.get("accept"))
 
             async def execute():
+                activity = OpenActivity()
                 try:
                     terminal = False
                     async for event in bridge.run(clean):
+                        activity.see(event)
                         if event.type == "RUN_FINISHED":
                             final = await app.state.graph.aget_state(config(thread))
                             await update_status(
@@ -820,6 +1028,8 @@ def build_app(model, database=":memory:"):
                     if subscribed:
                         from ag_ui.core import RunFinishedEvent
 
+                        for event in activity.close():
+                            queue.put_nowait(encoder.encode(event))
                         queue.put_nowait(
                             encoder.encode(
                                 RunFinishedEvent(

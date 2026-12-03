@@ -36,6 +36,7 @@ interface Turn {
   id: string; thread: string; user_id: string; text: string
   config_snapshot?: Run['config_snapshot']; skill_names?: string[]
   file_mentions?: string[]
+  undone?: boolean
   started_at: string; ended_at: string | null; status: Run['status']; error: string | null
 }
 interface Review { id: string; actions: { id: string; name: string; args: Record<string, unknown> }[] }
@@ -50,7 +51,7 @@ export function row(t: Turn): Run {
   return { id: t.id, session_id: t.thread, input_text: t.text, started_at: t.started_at,
     ended_at: t.ended_at, status: t.status, error: t.error, stop_reason: null, config_snapshot: t.config_snapshot ?? null,
     llm_calls: 0, tool_calls: 0, input_tokens: 0, output_tokens: 0, cost_cny: 0,
-    duration_ms: t.ended_at ? Date.parse(t.ended_at) - Date.parse(t.started_at) : null }
+    duration_ms: t.ended_at ? Date.parse(t.ended_at) - Date.parse(t.started_at) : null, undone: Boolean(t.undone) }
 }
 
 export function toolStep(run: Run, call: ToolCall, seq: number): Step {
@@ -135,7 +136,7 @@ export function decisions(reviews: Review[], choices: string[]): ResumeEntry[] {
 export type DirectDetail = Awaited<ReturnType<typeof loadThread>>
 
 export async function execute(threadId: string, run: Run, input: Message | null, resume: ResumeEntry[] | undefined,
-  update: (step: Step) => void, delta: (text: string) => void, workspace = '') {
+  update: (step: Step) => void, delta: (text: string) => void, workspace = '', continueFrom = '') {
   await saving
   const { HttpAgent } = await import('@ag-ui/client')
   const agent = new HttpAgent({ url: base, threadId,
@@ -162,10 +163,12 @@ export async function execute(threadId: string, run: Run, input: Message | null,
     },
     onRunErrorEvent: ({ event }) => { throw new Error(event.message) },
   }
-  const props = input ? {
+  const props: Record<string, unknown> = input ? {
     skills: [...(input.skill_names ?? [])],
     files: [...(input.mentions ?? [])],
     workspace,
   } : {}
-  await agent.runAgent({ runId: input ? run.id : 'agr-' + crypto.randomUUID(), resume, forwardedProps: JSON.parse(JSON.stringify(props)) }, subscriber)
+  if (continueFrom) props.continue_from = continueFrom
+  const runId = continueFrom || !input ? 'agr-' + crypto.randomUUID() : run.id
+  await agent.runAgent({ runId, resume, forwardedProps: JSON.parse(JSON.stringify(props)) }, subscriber)
 }
