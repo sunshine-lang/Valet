@@ -280,6 +280,8 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         env_key="SILICONFLOW_API_KEY",
         reasoning="none",
         models=(
+            _m("Qwen/Qwen3.8-27B", "Qwen3.8 27B", "支持工具调用"),
+            _m("deepseek-ai/DeepSeek-V3.2", "DeepSeek V3.2", "支持工具调用"),
             _m("Qwen/Qwen2.5-7B-Instruct", "Qwen2.5 7B", "支持工具调用"),
             _m("Qwen/Qwen2.5-72B-Instruct", "Qwen2.5 72B", "支持工具调用"),
             _m("deepseek-ai/DeepSeek-V3", "DeepSeek V3", "支持工具调用"),

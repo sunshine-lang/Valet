@@ -13,11 +13,11 @@ cp .env.example .env
 ```dotenv
 LAB_MODEL_API_KEY=你的硅基流动密钥
 SILICONFLOW_API_KEY=你的硅基流动密钥
-LAB_MODEL=Qwen/Qwen2.5-7B-Instruct
+LAB_MODEL=Qwen/Qwen3.8-27B
 LAB_MODEL_BASE_URL=https://api.siliconflow.cn/v1
 ```
 
-`LAB_MODEL_API_KEY` 和 `SILICONFLOW_API_KEY` 填同一个密钥即可，留一个也行。密钥在 [硅基流动控制台](https://cloud.siliconflow.cn/account/ak) 创建。默认模型 `Qwen/Qwen2.5-7B-Instruct` 支持工具调用。
+`LAB_MODEL_API_KEY` 和 `SILICONFLOW_API_KEY` 填同一个密钥即可，留一个也行。密钥在 [硅基流动控制台](https://cloud.siliconflow.cn/account/ak) 创建。默认模型 `Qwen/Qwen3.8-27B` 支持工具调用。Qwen2.5 7B 在流式工具调用时会把 `</tool_call>` 留在正文里，所以不再用它做默认模型。
 
 然后安装并启动。需要 Python 3.12 或 3.13、uv、Node.js 22.12+ 和 npm。
 
