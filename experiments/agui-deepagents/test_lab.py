@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 
+from local_skills import list_skills
 from server import PREVIEW_LIMIT, build_app, files_written_in_turn
 
 
@@ -334,6 +335,57 @@ class LabTests(unittest.TestCase):
                 },
             )
             self.assertEqual(invalid.status_code, 422)
+
+    def test_market_skill_is_loaded_only_on_the_selected_turn(self):
+        model = ScriptedModel(responses=[AIMessage(content="one"), AIMessage(content="two")])
+        with TestClient(build_app(model)) as client:
+            listed = client.get("/api/agent/skills").json()["skills"]
+            taste = next(item for item in listed if item["name"] == "design-taste-frontend")
+            self.assertEqual(taste["source"], "market")
+            self.assertEqual(taste["title"], "Taste Skill")
+            self.assertTrue(taste["installed"])
+            for index, names in enumerate([["design-taste-frontend"], []]):
+                self.events(
+                    client,
+                    "market-skill",
+                    [{"id": str(index), "role": "user", "content": "做一页"}],
+                    forwardedProps={"skills": names},
+                )
+            turns = client.get("/api/agent/threads/market-skill").json()["turns"]
+            loaded = [
+                [item["name"] for item in turn["model_calls"][0]["loaded_skills"]]
+                for turn in turns
+            ]
+            self.assertEqual(loaded, [["design-taste-frontend"], []])
+            detail = client.get("/api/agent/skills/design-taste-frontend").json()
+            self.assertIn("skills/market/design-taste-frontend", detail["body"])
+
+    def test_builtin_skill_hides_a_market_skill_with_the_same_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            market = Path(folder) / "market" / "write-output"
+            market.mkdir(parents=True)
+            market.joinpath("SKILL.md").write_text(
+                "---\nname: write-output\ndescription: market copy\n---\n\nmarket body\n",
+                encoding="utf-8",
+            )
+            user = Path(folder) / "user" / "extra-skill"
+            user.mkdir(parents=True)
+            user.joinpath("SKILL.md").write_text(
+                "---\nname: extra-skill\ndescription: user copy\n---\n\nuser body\n",
+                encoding="utf-8",
+            )
+            with patch.dict(
+                os.environ,
+                {
+                    "LAB_MARKET_SKILLS": str(Path(folder) / "market"),
+                    "LAB_USER_SKILLS": str(Path(folder) / "user"),
+                },
+            ):
+                found = {item["name"]: item for item in list_skills()}
+        self.assertEqual(found["write-output"]["source"], "builtin")
+        self.assertNotIn("market body", found["write-output"]["body"])
+        self.assertEqual(found["extra-skill"]["source"], "user")
+        self.assertIn("user body", found["extra-skill"]["body"])
 
     def test_threads_do_not_share_checkpoints(self):
         model = ScriptedModel(
