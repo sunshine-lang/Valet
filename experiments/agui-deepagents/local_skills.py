@@ -13,8 +13,19 @@ from fastapi import HTTPException
 _NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 
+def _repo_skills(kind: str) -> Path:
+    return Path(__file__).resolve().parents[2] / "skills" / kind
+
+
 def builtin_root() -> Path:
-    return Path(__file__).resolve().parents[2] / "skills" / "builtin"
+    return _repo_skills("builtin")
+
+
+def market_root() -> Path:
+    raw = os.getenv("LAB_MARKET_SKILLS", "").strip()
+    if raw:
+        return Path(raw)
+    return _repo_skills("market")
 
 
 def user_root() -> Path | None:
@@ -25,8 +36,13 @@ def user_root() -> Path | None:
 
 
 def list_skills():
+    """Market files are selectable. A builtin or user skill with the same name wins."""
     found = {}
-    for source, root in (("builtin", builtin_root()), ("user", user_root())):
+    for source, root in (
+        ("market", market_root()),
+        ("builtin", builtin_root()),
+        ("user", user_root()),
+    ):
         if root is None or not root.is_dir():
             continue
         for directory in sorted(root.iterdir()):
