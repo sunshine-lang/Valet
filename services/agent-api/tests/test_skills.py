@@ -25,12 +25,7 @@ def test_repo_splits_market_and_builtin_skills():
     assert skills["docx"].source == "builtin"
     assert skills["pptx"].source == "builtin"
     assert "/uploads" in skills["read-uploads"].body
-    taste = skills["design-taste-frontend"]
-    assert taste.source == "market"
-    assert taste.title == "Taste Skill"
-    assert taste.description.startswith("tasteskill 2.5.1")
-    assert len(taste.description) <= 1024
-    assert "skills/market/design-taste-frontend" in taste.body
+    assert [skill.name for skill in skills.values() if skill.source == "market"] == []
 
 
 async def test_read_skill_returns_instructions():
