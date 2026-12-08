@@ -338,27 +338,43 @@ class LabTests(unittest.TestCase):
 
     def test_market_skill_is_loaded_only_on_the_selected_turn(self):
         model = ScriptedModel(responses=[AIMessage(content="one"), AIMessage(content="two")])
-        with TestClient(build_app(model)) as client:
-            listed = client.get("/api/agent/skills").json()["skills"]
-            taste = next(item for item in listed if item["name"] == "design-taste-frontend")
-            self.assertEqual(taste["source"], "market")
-            self.assertEqual(taste["title"], "Taste Skill")
-            self.assertTrue(taste["installed"])
-            for index, names in enumerate([["design-taste-frontend"], []]):
-                self.events(
-                    client,
-                    "market-skill",
-                    [{"id": str(index), "role": "user", "content": "做一页"}],
-                    forwardedProps={"skills": names},
-                )
-            turns = client.get("/api/agent/threads/market-skill").json()["turns"]
-            loaded = [
-                [item["name"] for item in turn["model_calls"][0]["loaded_skills"]]
-                for turn in turns
-            ]
-            self.assertEqual(loaded, [["design-taste-frontend"], []])
-            detail = client.get("/api/agent/skills/design-taste-frontend").json()
-            self.assertIn("skills/market/design-taste-frontend", detail["body"])
+        with tempfile.TemporaryDirectory() as folder:
+            market = Path(folder) / "market" / "demo-market"
+            market.mkdir(parents=True)
+            market.joinpath("SKILL.md").write_text(
+                "---\n"
+                "name: demo-market\n"
+                "title: Demo Market\n"
+                "description: fixture market skill\n"
+                "---\n\n"
+                "fixture market body\n",
+                encoding="utf-8",
+            )
+            with (
+                patch.dict(os.environ, {"LAB_MARKET_SKILLS": str(Path(folder) / "market")}),
+                TestClient(build_app(model)) as client,
+            ):
+                listed = client.get("/api/agent/skills").json()["skills"]
+                chosen = next(item for item in listed if item["name"] == "demo-market")
+                self.assertEqual(chosen["source"], "market")
+                self.assertEqual(chosen["title"], "Demo Market")
+                self.assertTrue(chosen["installed"])
+                for index, names in enumerate([["demo-market"], []]):
+                    self.events(
+                        client,
+                        "market-skill",
+                        [{"id": str(index), "role": "user", "content": "做一页"}],
+                        forwardedProps={"skills": names},
+                    )
+                turns = client.get("/api/agent/threads/market-skill").json()["turns"]
+                loaded = [
+                    [item["name"] for item in turn["model_calls"][0]["loaded_skills"]]
+                    for turn in turns
+                ]
+                self.assertEqual(loaded, [["demo-market"], []])
+                detail = client.get("/api/agent/skills/demo-market").json()
+                self.assertEqual(detail["source"], "market")
+                self.assertIn("fixture market body", detail["body"])
 
     def test_builtin_skill_hides_a_market_skill_with_the_same_name(self):
         with tempfile.TemporaryDirectory() as folder:
