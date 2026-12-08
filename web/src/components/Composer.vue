@@ -227,7 +227,10 @@ async function showFolder(path: string) {
 
 async function onFolderOpen(value: boolean) {
   folderOpen.value = value
-  if (!value) return
+  if (!value) {
+    restoreComposerFocus()
+    return
+  }
   permissionOpen.value = false
   closeAttach()
   menuOpen.value = false
@@ -264,6 +267,7 @@ function onAttachOpen(value: boolean) {
     return
   }
   closeAttach()
+  restoreComposerFocus()
 }
 
 function onPermissionOpen(value: boolean) {
@@ -342,6 +346,42 @@ const slashQuery = computed(() => {
 })
 
 const paletteOpen = computed(() => activeMention.value !== null || slashQuery.value !== null)
+const paletteDismissed = ref(false)
+watch([activeMention, slashQuery], () => {
+  paletteDismissed.value = false
+})
+const showPalette = computed(() => paletteOpen.value && !paletteDismissed.value)
+
+function restoreComposerFocus() {
+  setTimeout(() => {
+    textarea.value?.focus()
+  }, 0)
+}
+
+function onPaletteOpen(open: boolean) {
+  if (open) return
+  paletteDismissed.value = true
+  restoreComposerFocus()
+}
+
+function onPaletteEscape(event: Event) {
+  event.preventDefault()
+  if (slashQuery.value !== null) {
+    text.value = ''
+    restoreComposerFocus()
+    return
+  }
+  if (activeMention.value !== null) {
+    const next = applyMention(text.value, cursor.value)
+    text.value = next.text
+    nextTick(() => {
+      textarea.value?.setSelectionRange(next.cursor, next.cursor)
+      syncCursor()
+      resize()
+      textarea.value?.focus()
+    })
+  }
+}
 
 const slashMatches = computed(() => {
   const query = slashQuery.value
@@ -579,7 +619,7 @@ defineExpose({ focus })
 </script>
 
 <template>
-  <Popover :open="paletteOpen">
+  <Popover :open="showPalette" :modal="false" @update:open="onPaletteOpen">
     <PopoverAnchor as-child>
       <div
         :class="cn(
@@ -658,7 +698,7 @@ defineExpose({ focus })
         </div>
         <div class="mt-2 flex items-center gap-1">
           <input ref="fileInput" type="file" multiple class="hidden" @change="onPick" />
-          <Popover :open="attachOpen" @update:open="onAttachOpen">
+          <Popover :open="attachOpen" :modal="false" @update:open="onAttachOpen">
             <PopoverTrigger as-child>
               <button
                 type="button"
@@ -673,7 +713,13 @@ defineExpose({ focus })
                 <PlusIcon v-else class="size-4" />
               </button>
             </PopoverTrigger>
-            <PopoverContent side="top" align="start" class="w-auto max-w-none gap-0 p-0">
+            <PopoverContent
+              side="top"
+              align="start"
+              class="w-auto max-w-none gap-0 p-0"
+              @open-auto-focus.prevent
+              @close-auto-focus.prevent
+            >
               <div class="flex items-end">
                 <div class="w-44 overflow-hidden rounded-2xl border bg-popover py-1 text-popover-foreground shadow-lg">
                   <button
@@ -747,7 +793,7 @@ defineExpose({ focus })
               </div>
             </PopoverContent>
           </Popover>
-          <Popover v-if="directMode" :open="folderOpen" @update:open="onFolderOpen">
+          <Popover v-if="directMode" :open="folderOpen" :modal="false" @update:open="onFolderOpen">
             <PopoverTrigger as-child>
               <button
                 type="button"
@@ -759,7 +805,13 @@ defineExpose({ focus })
                 <span class="truncate">{{ folderLabel }}</span>
               </button>
             </PopoverTrigger>
-            <PopoverContent side="top" align="start" class="max-h-72 w-64 gap-0 overflow-y-auto p-1">
+            <PopoverContent
+              side="top"
+              align="start"
+              class="max-h-72 w-64 gap-0 overflow-y-auto p-1"
+              @open-auto-focus.prevent
+              @close-auto-focus.prevent
+            >
               <div class="px-3 py-2 text-[12px] text-muted-foreground">
                 工作目录 · {{ folderListing?.name || folderLabel }}
               </div>
@@ -901,6 +953,7 @@ defineExpose({ focus })
       class="max-h-72 w-(--reka-popover-trigger-width) gap-0 overflow-y-auto p-2"
       @open-auto-focus.prevent
       @close-auto-focus.prevent
+      @escape-key-down="onPaletteEscape"
     >
       <template v-if="slashQuery !== null">
         <div class="px-2.5 pb-1 text-[12px] text-muted-foreground">技能 ({{ slashMatches.length }})</div>

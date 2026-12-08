@@ -142,6 +142,8 @@ const places = [
 <template>
   <SidebarProvider
     :open="!collapsed"
+    :persist-cookie="false"
+    :keyboard-shortcut="false"
     class="h-full min-h-0 shrink-0"
     :style="{ width: collapsed ? '4rem' : '15rem', minHeight: '0' }"
     @update:open="onSidebarOpen"
