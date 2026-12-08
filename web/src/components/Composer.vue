@@ -1,10 +1,39 @@
 <script setup lang="ts">
-import { ArrowUpIcon, CheckIcon, ChevronRightIcon, FileTextIcon, FolderIcon, HammerIcon, HandIcon, PaperclipIcon, PinIcon, PlusIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SparklesIcon, SquareIcon, TriangleAlertIcon, UploadIcon, XIcon } from '@lucide/vue'
+import { ArrowUpIcon, CheckIcon, ChevronRightIcon, FileTextIcon, FolderIcon, HammerIcon, HandIcon, PaperclipIcon, PinIcon, PlusIcon, SettingsIcon, ShieldCheckIcon, SparklesIcon, SquareIcon, TriangleAlertIcon, UploadIcon, XIcon } from '@lucide/vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import ContextMeter from '@/components/ContextMeter.vue'
+import {
+  Attachment,
+  AttachmentAction,
+  AttachmentActions,
+  AttachmentContent,
+  AttachmentGroup,
+  AttachmentMedia,
+  AttachmentTitle,
+} from '@/components/ui/attachment'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  Command,
+  CommandEmpty,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '@/components/ui/command'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Textarea } from '@/components/ui/textarea'
 import { directMode } from '@/lib/agui'
 import { api } from '@/lib/api'
 import { applyMention, mentionQuery as mentionToken } from '@/lib/mentions'
@@ -88,11 +117,9 @@ const mentionIndex = ref(0)
 let mentionRequest = 0
 let mentionTimer: ReturnType<typeof setTimeout> | undefined
 const fileInput = ref<HTMLInputElement>()
-const skillSearch = ref<HTMLInputElement>()
 const dragging = ref(false)
 const attachOpen = ref(false)
 const attachPage = ref<'files' | 'skills'>('files')
-const skillQuery = ref('')
 
 const skillTints = [
   'bg-sky-100 text-sky-700',
@@ -164,7 +191,6 @@ const permissionLabel = computed(() => permissions.find((item) => item.id === pr
 const permissionIcon = computed(() => permissions.find((item) => item.id === props.permission)?.icon ?? ShieldCheckIcon)
 
 const menuOpen = ref(false)
-const menuPage = ref<'main' | 'model' | 'effort'>('main')
 const contextOpen = ref(false)
 
 const contextParts = computed(() => {
@@ -199,12 +225,17 @@ async function showFolder(path: string) {
   }
 }
 
-async function toggleFolder() {
-  folderOpen.value = !folderOpen.value
+async function onFolderOpen(value: boolean) {
+  folderOpen.value = value
+  if (!value) {
+    restoreComposerFocus()
+    return
+  }
   permissionOpen.value = false
-  attachOpen.value = false
+  closeAttach()
   menuOpen.value = false
-  if (folderOpen.value) await showFolder(props.workspacePath)
+  contextOpen.value = false
+  await showFolder(props.workspacePath)
 }
 
 function useFolder(path: string) {
@@ -212,37 +243,41 @@ function useFolder(path: string) {
   folderOpen.value = false
 }
 
-function toggleMenu() {
-  menuOpen.value = !menuOpen.value
-  menuPage.value = 'main'
-  if (menuOpen.value) {
-    closeAttach()
-    contextOpen.value = false
-  }
+function onMenuOpen(value: boolean) {
+  menuOpen.value = value
+  if (!value) return
+  closeAttach()
+  contextOpen.value = false
+  permissionOpen.value = false
+  folderOpen.value = false
 }
 
 function closeAttach() {
   attachOpen.value = false
   attachPage.value = 'files'
-  skillQuery.value = ''
 }
 
-function toggleAttach() {
-  attachOpen.value = !attachOpen.value
-  if (attachOpen.value) {
+function onAttachOpen(value: boolean) {
+  if (value) {
+    attachOpen.value = true
     menuOpen.value = false
     contextOpen.value = false
     permissionOpen.value = false
-  } else closeAttach()
+    folderOpen.value = false
+    return
+  }
+  closeAttach()
+  restoreComposerFocus()
 }
 
-const attachSkills = computed(() => {
-  const needle = skillQuery.value.trim().toLowerCase()
-  if (!needle) return props.skills
-  return props.skills.filter((skill) =>
-    [skill.name, skill.title, skill.description].some((item) => item.toLowerCase().includes(needle)),
-  )
-})
+function onPermissionOpen(value: boolean) {
+  permissionOpen.value = value
+  if (!value) return
+  closeAttach()
+  menuOpen.value = false
+  folderOpen.value = false
+  contextOpen.value = false
+}
 
 function chooseSkill(skill: CatalogSkill) {
   if (!selectedSkills.value.some((item) => item.name === skill.name)) {
@@ -256,10 +291,6 @@ function openSkillLibrary(importZip = false) {
   closeAttach()
   router.push(importZip ? { path: '/skills', query: { import: '1' } } : '/skills')
 }
-
-watch(attachPage, (page) => {
-  if (page === 'skills') nextTick(() => skillSearch.value?.focus())
-})
 
 function pickFiles() {
   closeAttach()
@@ -291,6 +322,10 @@ const modelOptions = computed(() => {
 
 const text = defineModel<string>({ default: '' })
 const textarea = ref<HTMLTextAreaElement>()
+function bindTextarea(el: unknown) {
+  const node = el && typeof el === 'object' && '$el' in el ? (el as { $el?: unknown }).$el : el
+  textarea.value = node instanceof HTMLTextAreaElement ? node : undefined
+}
 const cursor = ref(0)
 const slashIndex = ref(0)
 
@@ -309,6 +344,44 @@ const slashQuery = computed(() => {
   const match = text.value.match(/^\/(\S*)$/)
   return match ? match[1] : null
 })
+
+const paletteOpen = computed(() => activeMention.value !== null || slashQuery.value !== null)
+const paletteDismissed = ref(false)
+watch([activeMention, slashQuery], () => {
+  paletteDismissed.value = false
+})
+const showPalette = computed(() => paletteOpen.value && !paletteDismissed.value)
+
+function restoreComposerFocus() {
+  setTimeout(() => {
+    textarea.value?.focus()
+  }, 0)
+}
+
+function onPaletteOpen(open: boolean) {
+  if (open) return
+  paletteDismissed.value = true
+  restoreComposerFocus()
+}
+
+function onPaletteEscape(event: Event) {
+  event.preventDefault()
+  if (slashQuery.value !== null) {
+    text.value = ''
+    restoreComposerFocus()
+    return
+  }
+  if (activeMention.value !== null) {
+    const next = applyMention(text.value, cursor.value)
+    text.value = next.text
+    nextTick(() => {
+      textarea.value?.setSelectionRange(next.cursor, next.cursor)
+      syncCursor()
+      resize()
+      textarea.value?.focus()
+    })
+  }
+}
 
 const slashMatches = computed(() => {
   const query = slashQuery.value
@@ -546,390 +619,382 @@ defineExpose({ focus })
 </script>
 
 <template>
-  <div
-    :class="cn(
-      'relative rounded-2xl border bg-background shadow-[0_2px_12px_-4px_rgba(0,0,0,0.08)] transition-shadow focus-within:shadow-[0_4px_20px_-6px_rgba(0,0,0,0.14)] focus-within:ring-1 focus-within:ring-ring/40',
-      hero ? 'p-4' : 'p-3',
-      dragging && 'ring-1 ring-foreground/30',
-    )"
-    @dragover.prevent="dragging = true"
-    @dragleave="dragging = false"
-    @drop="onDrop"
-  >
-    <div
-      v-if="activeMention !== null"
-      class="absolute right-0 bottom-full left-0 z-30 mb-2 max-h-72 overflow-y-auto rounded-xl border bg-popover px-1.5 py-2 shadow-lg"
-    >
-      <div class="px-2.5 pb-1 text-[12px] text-muted-foreground">文件 ({{ mentionFiles.length }})</div>
-      <p v-if="mentionLoading && !mentionFiles.length" class="px-2.5 py-2 text-[13px] text-muted-foreground">查找文件…</p>
-      <p v-else-if="!mentionFiles.length" class="px-2.5 py-2 text-[13px] text-muted-foreground">没有匹配的文件</p>
-      <button
-        v-for="(file, index) in mentionFiles"
-        :key="file.path"
-        type="button"
-        :class="cn(
-          'flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px]',
-          index === mentionIndex ? 'bg-sky-100 text-sky-950 dark:bg-sky-950/70 dark:text-sky-100' : 'hover:bg-muted/70',
-        )"
-        @mouseenter="mentionIndex = index"
-        @click="chooseMention(file)"
-      >
-        <FileTextIcon class="size-4 shrink-0 text-sky-500" />
-        <span class="shrink-0 font-medium">{{ file.name }}</span>
-        <span class="min-w-0 flex-1 truncate text-muted-foreground">{{ file.path }}</span>
-      </button>
-    </div>
-    <div
-      v-if="slashQuery !== null"
-      class="absolute right-0 bottom-full left-0 z-30 mb-2 max-h-72 overflow-y-auto rounded-xl border bg-popover px-1.5 py-2 shadow-lg"
-    >
-      <div class="px-2.5 pb-1 text-[12px] text-muted-foreground">技能 ({{ slashMatches.length }})</div>
-      <p v-if="!slashMatches.length" class="px-2.5 py-2 text-[13px] text-muted-foreground">没有匹配的技能</p>
-      <button
-        v-for="(skill, index) in slashMatches"
-        :key="skill.name"
-        type="button"
-        :class="cn(
-          'flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px]',
-          index === slashIndex ? 'bg-sky-100 text-sky-950 dark:bg-sky-950/70 dark:text-sky-100' : 'hover:bg-muted/70',
-        )"
-        @mouseenter="slashIndex = index"
-        @click="activateSkill(skill)"
-      >
-        <HammerIcon class="size-4 shrink-0 text-sky-500" />
-        <span class="shrink-0 font-medium">{{ skill.title }}</span>
-        <span class="min-w-0 flex-1 truncate text-muted-foreground">{{ skill.description }}</span>
-        <PinIcon v-if="index === slashIndex" class="size-3.5 shrink-0 text-sky-700/70 dark:text-sky-200/70" />
-      </button>
-    </div>
-    <div v-if="pending.length" class="mb-2 flex flex-wrap gap-2">
+  <Popover :open="showPalette" :modal="false" @update:open="onPaletteOpen">
+    <PopoverAnchor as-child>
       <div
-        v-for="item in pending"
-        :key="item.key"
-        class="flex max-w-full items-center gap-2 rounded-lg bg-muted py-1 pr-1 pl-1.5 text-[12px]"
+        :class="cn(
+          'relative rounded-2xl border bg-background shadow-[0_2px_12px_-4px_rgba(0,0,0,0.08)] transition-shadow focus-within:shadow-[0_4px_20px_-6px_rgba(0,0,0,0.14)] focus-within:ring-1 focus-within:ring-ring/40',
+          hero ? 'p-4' : 'p-3',
+          dragging && 'ring-1 ring-foreground/30',
+        )"
+        @dragover.prevent="dragging = true"
+        @dragleave="dragging = false"
+        @drop="onDrop"
       >
-        <img v-if="item.preview" :src="item.preview" alt="" class="size-8 rounded-md object-cover" />
-        <span class="max-w-40 truncate">{{ item.file.name }}</span>
-        <button type="button" class="rounded-md p-1 text-muted-foreground hover:text-foreground" @click="removeFile(item.key)">
-          <XIcon class="size-3.5" />
-        </button>
-      </div>
-    </div>
-    <div class="flex flex-wrap items-start gap-2">
-      <span
-        v-for="skill in selectedSkills"
-        :key="skill.name"
-        class="mt-0.5 inline-flex max-w-full shrink-0 items-center gap-1 rounded-full bg-sky-100 py-0.5 pr-1 pl-1.5 text-[13px] text-sky-900 dark:bg-sky-950/70 dark:text-sky-100"
-      >
-        <HammerIcon class="size-4 shrink-0 text-sky-500" />
-        <span class="truncate">{{ skill.title }}</span>
-        <button type="button" class="rounded-full p-0.5 hover:bg-sky-200/80 dark:hover:bg-sky-900" title="取消技能" @click="toggleSkill(skill)">
-          <XIcon class="size-3" />
-        </button>
-      </span>
-      <span
-        v-for="file in selectedMentions"
-        :key="file.path"
-        class="mt-0.5 inline-flex max-w-full shrink-0 items-center gap-1 rounded-full bg-sky-100 py-0.5 pr-1 pl-1.5 text-[13px] text-sky-900 dark:bg-sky-950/70 dark:text-sky-100"
-      >
-        <FileTextIcon class="size-4 shrink-0 text-sky-500" />
-        <span class="max-w-52 truncate" :title="file.path">{{ file.path }}</span>
-        <button type="button" class="rounded-full p-0.5 hover:bg-sky-200/80 dark:hover:bg-sky-900" title="取消文件" @click="removeMention(file.path)">
-          <XIcon class="size-3" />
-        </button>
-      </span>
-      <SparklesIcon v-if="hero && !selectedSkills.length && !selectedMentions.length" class="mt-1 size-4 shrink-0 text-violet-500/80" />
-      <div class="relative min-w-0 flex-1">
-        <div
-          v-if="ghostText"
-          class="pointer-events-none absolute inset-0 whitespace-pre-wrap text-[14px] leading-6 text-muted-foreground/45"
-        >{{ ghostText }}</div>
-        <textarea
-          ref="textarea"
-          v-model="text"
-          :placeholder="ghostText ? '' : placeholder"
-          :disabled="disabled"
-          rows="1"
-          :class="cn(
-            'w-full resize-none bg-transparent text-[14px] leading-6 outline-none placeholder:text-muted-foreground/70 disabled:opacity-50',
-            hero ? 'min-h-20' : 'min-h-6',
-          )"
-          @input="onInput"
-          @keyup="syncCursor"
-          @click="syncCursor"
-          @select="syncCursor"
-          @keydown="onKeydown"
-          @paste="onPaste"
-        />
-      </div>
-    </div>
-    <div class="mt-2 flex items-center gap-1">
-      <input ref="fileInput" type="file" multiple class="hidden" @change="onPick" />
-      <div class="relative">
-        <button
-          type="button"
-          :class="cn(
-            'flex size-8 items-center justify-center rounded-full border text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50',
-            attachOpen && 'bg-muted text-foreground',
-          )"
-          :title="attachOpen ? '关闭' : '添加'"
-          :disabled="disabled || busy"
-          @click="toggleAttach"
-        >
-          <XIcon v-if="attachOpen" class="size-4" />
-          <PlusIcon v-else class="size-4" />
-        </button>
-        <div v-if="attachOpen" class="fixed inset-0 z-10" @click="closeAttach" />
-        <div v-if="attachOpen" class="absolute bottom-full left-0 z-20 mb-2 flex items-end">
-          <div class="w-44 overflow-hidden rounded-2xl border bg-popover py-1 text-popover-foreground shadow-lg">
-            <button
-              v-if="!directMode"
-              type="button"
-              class="flex h-11 w-full items-center gap-3 px-3 text-left text-[14px] hover:bg-muted/70"
-              @mouseenter="attachPage = 'files'"
-              @click="pickFiles"
-            >
-              <PaperclipIcon class="size-4" />
-              添加文件
+        <AttachmentGroup v-if="pending.length" class="mb-2">
+          <Attachment v-for="item in pending" :key="item.key" size="xs">
+            <AttachmentMedia v-if="item.preview" variant="image">
+              <img :src="item.preview" alt="" />
+            </AttachmentMedia>
+            <AttachmentContent>
+              <AttachmentTitle>{{ item.file.name }}</AttachmentTitle>
+            </AttachmentContent>
+            <AttachmentActions>
+              <AttachmentAction :aria-label="`移除 ${item.file.name}`" @click="removeFile(item.key)">
+                <XIcon />
+              </AttachmentAction>
+            </AttachmentActions>
+          </Attachment>
+        </AttachmentGroup>
+        <div class="flex flex-wrap items-start gap-2">
+          <Badge
+            v-for="skill in selectedSkills"
+            :key="skill.name"
+            variant="secondary"
+            class="mt-0.5 max-w-full bg-sky-100 text-[13px] text-sky-900 dark:bg-sky-950/70 dark:text-sky-100"
+          >
+            <HammerIcon class="text-sky-500" />
+            <span class="truncate">{{ skill.title }}</span>
+            <button type="button" class="rounded-full p-0.5 hover:bg-sky-200/80 dark:hover:bg-sky-900" title="取消技能" @click="toggleSkill(skill)">
+              <XIcon class="size-3" />
             </button>
-            <button
-              type="button"
+          </Badge>
+          <Badge
+            v-for="file in selectedMentions"
+            :key="file.path"
+            variant="secondary"
+            class="mt-0.5 max-w-full bg-sky-100 text-[13px] text-sky-900 dark:bg-sky-950/70 dark:text-sky-100"
+          >
+            <FileTextIcon class="text-sky-500" />
+            <span class="max-w-52 truncate" :title="file.path">{{ file.path }}</span>
+            <button type="button" class="rounded-full p-0.5 hover:bg-sky-200/80 dark:hover:bg-sky-900" title="取消文件" @click="removeMention(file.path)">
+              <XIcon class="size-3" />
+            </button>
+          </Badge>
+          <SparklesIcon v-if="hero && !selectedSkills.length && !selectedMentions.length" class="mt-1 size-4 shrink-0 text-violet-500/80" />
+          <div class="relative min-w-0 flex-1">
+            <div
+              v-if="ghostText"
+              class="pointer-events-none absolute inset-0 whitespace-pre-wrap text-[14px] leading-6 text-muted-foreground/45"
+            >{{ ghostText }}</div>
+            <Textarea
+              :ref="bindTextarea"
+              v-model="text"
+              :placeholder="ghostText ? '' : placeholder"
+              :disabled="disabled"
+              rows="1"
               :class="cn(
-                'flex h-11 w-full items-center gap-2.5 px-3 text-left text-[14px]',
-                attachPage === 'skills' ? 'bg-sky-100 text-sky-950 dark:bg-sky-950/70 dark:text-sky-100' : 'hover:bg-muted/70',
+                'w-full resize-none rounded-none border-0 bg-transparent px-0 py-0 text-[14px] leading-6 shadow-none ring-0 focus-visible:ring-0 field-sizing-fixed md:text-[14px] dark:bg-transparent',
+                hero ? 'min-h-20' : 'min-h-6',
               )"
-              @mouseenter="attachPage = 'skills'"
-              @click="attachPage = 'skills'"
+              @input="onInput"
+              @keyup="syncCursor"
+              @click="syncCursor"
+              @select="syncCursor"
+              @keydown="onKeydown"
+              @paste="onPaste"
+            />
+          </div>
+        </div>
+        <div class="mt-2 flex items-center gap-1">
+          <input ref="fileInput" type="file" multiple class="hidden" @change="onPick" />
+          <Popover :open="attachOpen" :modal="false" @update:open="onAttachOpen">
+            <PopoverTrigger as-child>
+              <button
+                type="button"
+                :class="cn(
+                  'flex size-8 items-center justify-center rounded-full border text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50',
+                  attachOpen && 'bg-muted text-foreground',
+                )"
+                :title="attachOpen ? '关闭' : '添加'"
+                :disabled="disabled || busy"
+              >
+                <XIcon v-if="attachOpen" class="size-4" />
+                <PlusIcon v-else class="size-4" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              side="top"
+              align="start"
+              class="w-auto max-w-none gap-0 p-0"
+              @open-auto-focus.prevent
+              @close-auto-focus.prevent
             >
-              <HammerIcon class="size-4 shrink-0 text-sky-500" />
-              <span class="min-w-0 flex-1">技能</span>
-              <ChevronRightIcon class="size-3.5 shrink-0 text-muted-foreground" />
-            </button>
-          </div>
-          <div
-            v-if="attachPage === 'skills'"
-            class="mb-1 ml-2 flex max-h-[28rem] w-80 flex-col overflow-hidden rounded-2xl border bg-popover text-popover-foreground shadow-lg"
-          >
-            <div class="border-b p-2">
-              <div class="flex items-center gap-2 rounded-lg bg-sky-50 px-2.5 dark:bg-sky-950/40">
-                <SearchIcon class="size-3.5 shrink-0 text-muted-foreground" />
-                <input
-                  ref="skillSearch"
-                  v-model="skillQuery"
-                  type="search"
-                  placeholder="搜索技能"
-                  class="h-8 w-full bg-transparent text-[13px] outline-none placeholder:text-muted-foreground"
-                />
+              <div class="flex items-end">
+                <div class="w-44 overflow-hidden rounded-2xl border bg-popover py-1 text-popover-foreground shadow-lg">
+                  <button
+                    v-if="!directMode"
+                    type="button"
+                    class="flex h-11 w-full items-center gap-3 px-3 text-left text-[14px] hover:bg-muted/70"
+                    @mouseenter="attachPage = 'files'"
+                    @click="pickFiles"
+                  >
+                    <PaperclipIcon class="size-4" />
+                    添加文件
+                  </button>
+                  <button
+                    type="button"
+                    :class="cn(
+                      'flex h-11 w-full items-center gap-2.5 px-3 text-left text-[14px]',
+                      attachPage === 'skills' ? 'bg-sky-100 text-sky-950 dark:bg-sky-950/70 dark:text-sky-100' : 'hover:bg-muted/70',
+                    )"
+                    @mouseenter="attachPage = 'skills'"
+                    @click="attachPage = 'skills'"
+                  >
+                    <HammerIcon class="size-4 shrink-0 text-sky-500" />
+                    <span class="min-w-0 flex-1">技能</span>
+                    <ChevronRightIcon class="size-3.5 shrink-0 text-muted-foreground" />
+                  </button>
+                </div>
+                <Command
+                  v-if="attachPage === 'skills'"
+                  class="mb-1 ml-2 max-h-[28rem] w-80 rounded-2xl border shadow-lg"
+                >
+                  <CommandInput placeholder="搜索技能" />
+                  <CommandList>
+                    <p v-if="!skills.length" class="px-3 py-6 text-center text-[13px] text-muted-foreground">没有匹配的技能</p>
+                    <CommandEmpty>没有匹配的技能</CommandEmpty>
+                    <CommandItem
+                      v-for="skill in skills"
+                      :key="skill.name"
+                      :value="`${skill.name} ${skill.title} ${skill.description}`"
+                      class="items-start"
+                      @select="chooseSkill(skill)"
+                    >
+                      <span :class="cn('flex size-7 shrink-0 items-center justify-center rounded-lg text-[13px] font-medium', skillTint(skill.name))">
+                        {{ skillInitial(skill) }}
+                      </span>
+                      <span class="min-w-0">
+                        <span class="block truncate text-[14px] leading-5 font-medium">{{ skill.title }}</span>
+                        <span class="block truncate text-[12px] leading-5 text-muted-foreground">{{ skill.description }}</span>
+                      </span>
+                    </CommandItem>
+                  </CommandList>
+                  <div class="border-t py-1">
+                    <button
+                      v-if="!directMode"
+                      type="button"
+                      class="flex h-10 w-full items-center gap-2.5 px-3 text-left text-[13px] hover:bg-muted/60"
+                      @click="openSkillLibrary(true)"
+                    >
+                      <UploadIcon class="size-4" />
+                      从本地添加技能
+                    </button>
+                    <button
+                      type="button"
+                      class="flex h-10 w-full items-center gap-2.5 px-3 text-left text-[13px] hover:bg-muted/60"
+                      @click="openSkillLibrary(false)"
+                    >
+                      <SettingsIcon class="size-4" />
+                      管理技能
+                    </button>
+                  </div>
+                </Command>
               </div>
-            </div>
-            <div class="min-h-0 flex-1 overflow-y-auto py-1">
-              <p v-if="!attachSkills.length" class="px-3 py-6 text-center text-[13px] text-muted-foreground">没有匹配的技能</p>
-              <button
-                v-for="skill in attachSkills"
-                :key="skill.name"
-                type="button"
-                class="flex w-full items-start gap-2.5 px-3 py-2 text-left hover:bg-muted/60"
-                @click="chooseSkill(skill)"
-              >
-                <span :class="cn('flex size-7 shrink-0 items-center justify-center rounded-lg text-[13px] font-medium', skillTint(skill.name))">
-                  {{ skillInitial(skill) }}
-                </span>
-                <span class="min-w-0">
-                  <span class="block truncate text-[14px] leading-5 font-medium">{{ skill.title }}</span>
-                  <span class="block truncate text-[12px] leading-5 text-muted-foreground">{{ skill.description }}</span>
-                </span>
-              </button>
-            </div>
-            <div class="border-t py-1">
-              <button
-                v-if="!directMode"
-                type="button"
-                class="flex h-10 w-full items-center gap-2.5 px-3 text-left text-[13px] hover:bg-muted/60"
-                @click="openSkillLibrary(true)"
-              >
-                <UploadIcon class="size-4" />
-                从本地添加技能
-              </button>
+            </PopoverContent>
+          </Popover>
+          <Popover v-if="directMode" :open="folderOpen" :modal="false" @update:open="onFolderOpen">
+            <PopoverTrigger as-child>
               <button
                 type="button"
-                class="flex h-10 w-full items-center gap-2.5 px-3 text-left text-[13px] hover:bg-muted/60"
-                @click="openSkillLibrary(false)"
+                class="inline-flex h-8 max-w-36 items-center gap-1.5 rounded-full px-2 text-[13px] text-muted-foreground hover:bg-muted disabled:opacity-50"
+                :disabled="disabled"
+                :title="folderListing?.path || workspacePath || '工作目录'"
               >
-                <SettingsIcon class="size-4" />
-                管理技能
+                <FolderIcon class="size-3.5 shrink-0" />
+                <span class="truncate">{{ folderLabel }}</span>
               </button>
-            </div>
+            </PopoverTrigger>
+            <PopoverContent
+              side="top"
+              align="start"
+              class="max-h-72 w-64 gap-0 overflow-y-auto p-1"
+              @open-auto-focus.prevent
+              @close-auto-focus.prevent
+            >
+              <div class="px-3 py-2 text-[12px] text-muted-foreground">
+                工作目录 · {{ folderListing?.name || folderLabel }}
+              </div>
+              <button
+                type="button"
+                class="flex h-9 w-full items-center gap-2 rounded-sm px-3 text-left text-[13px] hover:bg-muted/70"
+                @click="useFolder(folderListing ? folderListing.path : workspacePath)"
+              >
+                <CheckIcon class="size-3.5 shrink-0" />
+                使用这个目录
+              </button>
+              <button
+                v-if="folderListing?.parent !== null && folderListing"
+                type="button"
+                class="flex h-9 w-full items-center rounded-sm px-3 text-left text-[13px] text-muted-foreground hover:bg-muted/70"
+                @click="showFolder(folderListing.parent || '')"
+              >
+                上一级
+              </button>
+              <p v-if="folderLoading" class="px-3 py-2 text-[13px] text-muted-foreground">加载中…</p>
+              <p v-else-if="folderListing && !folderListing.directories.length" class="px-3 py-2 text-[13px] text-muted-foreground">没有子目录</p>
+              <button
+                v-for="dir in folderListing?.directories ?? []"
+                :key="dir.path"
+                type="button"
+                class="flex h-9 w-full items-center gap-2 rounded-sm px-3 text-left text-[13px] hover:bg-muted/70"
+                @click="showFolder(dir.path)"
+              >
+                <FolderIcon class="size-3.5 shrink-0 text-muted-foreground" />
+                <span class="truncate">{{ dir.name }}</span>
+                <ChevronRightIcon class="ml-auto size-3.5 shrink-0 text-muted-foreground" />
+              </button>
+            </PopoverContent>
+          </Popover>
+          <DropdownMenu :open="permissionOpen" @update:open="onPermissionOpen">
+            <DropdownMenuTrigger as-child>
+              <button
+                type="button"
+                :class="cn(
+                  'inline-flex h-8 items-center gap-1.5 rounded-full px-2 text-[13px] hover:bg-muted disabled:opacity-50',
+                  permission === 'full' ? 'text-orange-600' : 'text-muted-foreground',
+                )"
+                :disabled="disabled"
+              >
+                <component :is="permissionIcon" class="size-3.5" />
+                {{ permissionLabel }}
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="top" align="start" class="w-72">
+              <DropdownMenuRadioGroup
+                :model-value="permission"
+                @update:model-value="(value) => emit('update:permission', value as 'ask' | 'assist' | 'full')"
+              >
+                <DropdownMenuRadioItem
+                  v-for="item in permissions"
+                  :key="item.id"
+                  :value="item.id"
+                  class="items-start py-2.5"
+                  :class="item.id === 'full' ? 'text-orange-600 focus:text-orange-600' : ''"
+                >
+                  <component :is="item.icon" :class="cn('mt-0.5 size-4 shrink-0', item.id === 'full' ? 'text-orange-600' : 'text-muted-foreground')" />
+                  <span class="min-w-0 flex-1">
+                    <span class="block text-[13px] leading-5">{{ item.label }}</span>
+                    <span :class="cn('block text-[12px] leading-5', item.id === 'full' ? 'text-orange-600/80' : 'text-muted-foreground')">{{ item.detail }}</span>
+                  </span>
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <div class="ml-auto flex items-center gap-3">
+            <ContextMeter v-model:open="contextOpen" :limit="context.limit" :parts="contextParts" />
+            <DropdownMenu :open="menuOpen" @update:open="onMenuOpen">
+              <DropdownMenuTrigger as-child>
+                <button
+                  type="button"
+                  class="flex max-w-full items-center gap-1.5 text-[13px] text-muted-foreground hover:text-foreground disabled:opacity-50"
+                  :disabled="disabled"
+                >
+                  <span class="truncate">{{ modelLabel }}</span>
+                  <span class="shrink-0">{{ effortLabel }}</span>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="top" align="end" class="w-64">
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    <span class="shrink-0">模型</span>
+                    <span class="min-w-0 flex-1 truncate text-right text-muted-foreground">{{ modelLabel }}</span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent>
+                    <DropdownMenuRadioGroup :model-value="model" @update:model-value="(value) => chooseModel(String(value))">
+                      <DropdownMenuRadioItem v-for="item in modelOptions" :key="item.id" :value="item.id">
+                        <span class="min-w-0 flex-1 truncate">{{ item.label }}</span>
+                      </DropdownMenuRadioItem>
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    <span class="shrink-0">推理等级</span>
+                    <span class="min-w-0 flex-1 truncate text-right text-muted-foreground">{{ effortLabel }}</span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent>
+                    <DropdownMenuRadioGroup :model-value="effort" @update:model-value="(value) => chooseEffort(String(value))">
+                      <DropdownMenuRadioItem v-for="item in efforts" :key="item.id" :value="item.id">
+                        {{ item.label }}
+                      </DropdownMenuRadioItem>
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button
+              v-if="busy"
+              size="icon"
+              class="rounded-full"
+              title="停止"
+              @click="emit('stop')"
+            >
+              <SquareIcon class="size-3.5 fill-current" />
+            </Button>
+            <Button
+              v-else
+              size="icon"
+              class="rounded-full"
+              :disabled="(!text.trim() && !pending.length && !selectedSkills.length) || disabled"
+              title="发送（Enter）"
+              @click="submit"
+            >
+              <ArrowUpIcon />
+            </Button>
           </div>
         </div>
       </div>
-      <div v-if="directMode" class="relative">
+    </PopoverAnchor>
+    <PopoverContent
+      side="top"
+      align="start"
+      :side-offset="8"
+      class="max-h-72 w-(--reka-popover-trigger-width) gap-0 overflow-y-auto p-2"
+      @open-auto-focus.prevent
+      @close-auto-focus.prevent
+      @escape-key-down="onPaletteEscape"
+    >
+      <template v-if="slashQuery !== null">
+        <div class="px-2.5 pb-1 text-[12px] text-muted-foreground">技能 ({{ slashMatches.length }})</div>
+        <p v-if="!slashMatches.length" class="px-2.5 py-2 text-[13px] text-muted-foreground">没有匹配的技能</p>
         <button
-          type="button"
-          class="inline-flex h-8 max-w-36 items-center gap-1.5 rounded-full px-2 text-[13px] text-muted-foreground hover:bg-muted disabled:opacity-50"
-          :disabled="disabled"
-          :title="folderListing?.path || props.workspacePath || '工作目录'"
-          @click="toggleFolder"
-        >
-          <FolderIcon class="size-3.5 shrink-0" />
-          <span class="truncate">{{ folderLabel }}</span>
-        </button>
-        <div v-if="folderOpen" class="fixed inset-0 z-10" @click="folderOpen = false" />
-        <div v-if="folderOpen" class="absolute bottom-full left-0 z-20 mb-2 max-h-72 w-64 overflow-y-auto rounded-xl border bg-popover py-1 text-popover-foreground shadow-lg">
-          <div class="px-3 py-2 text-[12px] text-muted-foreground">
-            工作目录 · {{ folderListing?.name || folderLabel }}
-          </div>
-          <button
-            type="button"
-            class="flex h-9 w-full items-center gap-2 px-3 text-left text-[13px] hover:bg-muted/70"
-            @click="useFolder(folderListing ? folderListing.path : props.workspacePath)"
-          >
-            <CheckIcon class="size-3.5 shrink-0" />
-            使用这个目录
-          </button>
-          <button
-            v-if="folderListing?.parent !== null && folderListing"
-            type="button"
-            class="flex h-9 w-full items-center px-3 text-left text-[13px] text-muted-foreground hover:bg-muted/70"
-            @click="showFolder(folderListing.parent || '')"
-          >
-            上一级
-          </button>
-          <p v-if="folderLoading" class="px-3 py-2 text-[13px] text-muted-foreground">加载中…</p>
-          <p v-else-if="folderListing && !folderListing.directories.length" class="px-3 py-2 text-[13px] text-muted-foreground">没有子目录</p>
-          <button
-            v-for="dir in folderListing?.directories ?? []"
-            :key="dir.path"
-            type="button"
-            class="flex h-9 w-full items-center gap-2 px-3 text-left text-[13px] hover:bg-muted/70"
-            @click="showFolder(dir.path)"
-          >
-            <FolderIcon class="size-3.5 shrink-0 text-muted-foreground" />
-            <span class="truncate">{{ dir.name }}</span>
-            <ChevronRightIcon class="ml-auto size-3.5 shrink-0 text-muted-foreground" />
-          </button>
-        </div>
-      </div>
-      <div class="relative">
-        <button
+          v-for="(skill, index) in slashMatches"
+          :key="skill.name"
           type="button"
           :class="cn(
-            'inline-flex h-8 items-center gap-1.5 rounded-full px-2 text-[13px] hover:bg-muted disabled:opacity-50',
-            props.permission === 'full' ? 'text-orange-600' : 'text-muted-foreground',
+            'flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px]',
+            index === slashIndex ? 'bg-sky-100 text-sky-950 dark:bg-sky-950/70 dark:text-sky-100' : 'hover:bg-muted/70',
           )"
-          :disabled="disabled"
-          @click="permissionOpen = !permissionOpen; attachOpen = false; menuOpen = false; folderOpen = false"
+          @mouseenter="slashIndex = index"
+          @click="activateSkill(skill)"
         >
-          <component :is="permissionIcon" class="size-3.5" />
-          {{ permissionLabel }}
+          <HammerIcon class="size-4 shrink-0 text-sky-500" />
+          <span class="shrink-0 font-medium">{{ skill.title }}</span>
+          <span class="min-w-0 flex-1 truncate text-muted-foreground">{{ skill.description }}</span>
+          <PinIcon v-if="index === slashIndex" class="size-3.5 shrink-0 text-sky-700/70 dark:text-sky-200/70" />
         </button>
-        <div v-if="permissionOpen" class="fixed inset-0 z-10" @click="permissionOpen = false" />
-        <div v-if="permissionOpen" class="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border bg-popover py-1 text-popover-foreground shadow-lg">
-          <button
-            v-for="item in permissions"
-            :key="item.id"
-            type="button"
-            class="flex w-full items-start gap-2.5 px-3 py-2.5 text-left hover:bg-muted/70"
-            @click="emit('update:permission', item.id); permissionOpen = false"
-          >
-            <component :is="item.icon" :class="cn('mt-0.5 size-4 shrink-0', item.id === 'full' ? 'text-orange-600' : 'text-muted-foreground')" />
-            <span class="min-w-0 flex-1">
-              <span :class="cn('block text-[13px] leading-5', item.id === 'full' && 'text-orange-600')">{{ item.label }}</span>
-              <span :class="cn('block text-[12px] leading-5', item.id === 'full' ? 'text-orange-600/80' : 'text-muted-foreground')">{{ item.detail }}</span>
-            </span>
-            <CheckIcon v-if="item.id === props.permission" :class="cn('mt-0.5 size-3.5 shrink-0', item.id === 'full' && 'text-orange-600')" />
-          </button>
-        </div>
-      </div>
-      <div class="ml-auto flex items-center gap-3">
-      <ContextMeter v-model:open="contextOpen" :limit="context.limit" :parts="contextParts" />
-      <div class="relative min-w-0">
+      </template>
+      <template v-else>
+        <div class="px-2.5 pb-1 text-[12px] text-muted-foreground">文件 ({{ mentionFiles.length }})</div>
+        <p v-if="mentionLoading && !mentionFiles.length" class="px-2.5 py-2 text-[13px] text-muted-foreground">查找文件…</p>
+        <p v-else-if="!mentionFiles.length" class="px-2.5 py-2 text-[13px] text-muted-foreground">没有匹配的文件</p>
         <button
+          v-for="(file, index) in mentionFiles"
+          :key="file.path"
           type="button"
-          class="flex max-w-full items-center gap-1.5 text-[13px] text-muted-foreground hover:text-foreground disabled:opacity-50"
-          :disabled="disabled"
-          @click="toggleMenu"
+          :class="cn(
+            'flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px]',
+            index === mentionIndex ? 'bg-sky-100 text-sky-950 dark:bg-sky-950/70 dark:text-sky-100' : 'hover:bg-muted/70',
+          )"
+          @mouseenter="mentionIndex = index"
+          @click="chooseMention(file)"
         >
-          <span class="truncate">{{ modelLabel }}</span>
-          <span class="shrink-0">{{ effortLabel }}</span>
+          <FileTextIcon class="size-4 shrink-0 text-sky-500" />
+          <span class="shrink-0 font-medium">{{ file.name }}</span>
+          <span class="min-w-0 flex-1 truncate text-muted-foreground">{{ file.path }}</span>
         </button>
-        <div v-if="menuOpen" class="fixed inset-0 z-10" @click="menuOpen = false" />
-        <div v-if="menuOpen" class="absolute right-0 bottom-full z-20 mb-2">
-          <div class="relative w-64">
-          <div class="overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-lg">
-            <button
-              type="button"
-              :class="cn('flex w-full items-center gap-3 px-3 py-2.5 text-left text-[13px] hover:bg-muted/70', menuPage === 'model' && 'bg-muted')"
-              @click="menuPage = 'model'"
-            >
-              <span class="shrink-0">模型</span>
-              <span class="min-w-0 flex-1 truncate text-right text-muted-foreground">{{ modelLabel }}</span>
-              <ChevronRightIcon class="size-3.5 shrink-0 text-muted-foreground" />
-            </button>
-            <button
-              type="button"
-              :class="cn('flex w-full items-center gap-3 border-t px-3 py-2.5 text-left text-[13px] hover:bg-muted/70', menuPage === 'effort' && 'bg-muted')"
-              @click="menuPage = 'effort'"
-            >
-              <span class="shrink-0">推理等级</span>
-              <span class="min-w-0 flex-1 truncate text-right text-muted-foreground">{{ effortLabel }}</span>
-              <ChevronRightIcon class="size-3.5 shrink-0 text-muted-foreground" />
-            </button>
-          </div>
-          <div
-            v-if="menuPage !== 'main'"
-            :class="cn(
-              'absolute right-full mr-1 max-h-64 w-40 overflow-y-auto rounded-xl border bg-popover py-1 text-popover-foreground shadow-lg',
-              menuPage === 'model' ? 'bottom-1/2' : 'bottom-0',
-            )"
-          >
-            <template v-if="menuPage === 'model'">
-              <button
-                v-for="item in modelOptions"
-                :key="item.id"
-                type="button"
-                class="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] hover:bg-muted/70"
-                @click="chooseModel(item.id)"
-              >
-                <span class="min-w-0 flex-1 truncate">{{ item.label }}</span>
-                <CheckIcon v-if="item.id === model" class="size-3.5 shrink-0" />
-              </button>
-            </template>
-            <template v-else>
-              <button
-                v-for="item in efforts"
-                :key="item.id"
-                type="button"
-                class="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] hover:bg-muted/70"
-                @click="chooseEffort(item.id)"
-              >
-                <span class="min-w-0 flex-1">{{ item.label }}</span>
-                <CheckIcon v-if="item.id === effort" class="size-3.5 shrink-0" />
-              </button>
-            </template>
-          </div>
-          </div>
-        </div>
-      </div>
-      <Button
-        v-if="busy"
-        size="icon"
-        class="rounded-full"
-        title="停止"
-        @click="emit('stop')"
-      >
-        <SquareIcon class="size-3.5 fill-current" />
-      </Button>
-      <Button
-        v-else
-        size="icon"
-        class="rounded-full"
-        :disabled="(!text.trim() && !pending.length && !selectedSkills.length) || disabled"
-        title="发送（Enter）"
-        @click="submit"
-      >
-        <ArrowUpIcon />
-      </Button>
-      </div>
-    </div>
-  </div>
+      </template>
+    </PopoverContent>
+  </Popover>
 </template>

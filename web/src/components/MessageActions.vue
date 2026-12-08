@@ -3,6 +3,7 @@ import { CheckIcon, CopyIcon, LoaderCircleIcon, ThumbsDownIcon, ThumbsUpIcon, XI
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
+import { ButtonGroup } from '@/components/ui/button-group'
 import {
   Dialog,
   DialogClose,
@@ -102,39 +103,42 @@ function restoreFocus(event: Event) {
 </script>
 
 <template>
-  <div ref="actionBar" class="flex items-center gap-0.5 text-muted-foreground" :data-message-id="message.id" :data-message-role="message.role">
-    <Button type="button" variant="ghost" size="icon-sm" :aria-label="copyLabel" :title="copyLabel" @click="copy">
-      <CheckIcon v-if="copied" class="size-4" />
-      <CopyIcon v-else class="size-4" />
-    </Button>
-    <template v-if="isAssistant">
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label="点赞"
-        :title="message.feedback?.rating === 'like' ? '取消点赞' : '点赞'"
-        :aria-pressed="message.feedback?.rating === 'like'"
-        :class="{ 'bg-muted text-foreground': message.feedback?.rating === 'like' }"
-        :disabled="saving"
-        @click="like"
-      >
-        <ThumbsUpIcon class="size-4" />
+  <div ref="actionBar" class="flex items-center text-muted-foreground" :data-message-id="message.id" :data-message-role="message.role">
+    <ButtonGroup>
+      <Button type="button" variant="ghost" size="icon-sm" :aria-label="copyLabel" :title="copyLabel" @click="copy">
+        <CheckIcon v-if="copied" class="size-4" />
+        <CopyIcon v-else class="size-4" />
       </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label="点踩"
-        :title="message.feedback?.rating === 'dislike' ? '取消点踩' : '点踩'"
-        :aria-pressed="message.feedback?.rating === 'dislike'"
-        :class="{ 'bg-muted text-foreground': message.feedback?.rating === 'dislike' }"
-        :disabled="saving"
-        @click="dislike"
-      >
-        <ThumbsDownIcon class="size-4" />
-      </Button>
-      <Dialog v-model:open="feedbackOpen">
+      <template v-if="isAssistant">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="点赞"
+          :title="message.feedback?.rating === 'like' ? '取消点赞' : '点赞'"
+          :aria-pressed="message.feedback?.rating === 'like'"
+          :class="{ 'bg-muted text-foreground': message.feedback?.rating === 'like' }"
+          :disabled="saving"
+          @click="like"
+        >
+          <ThumbsUpIcon class="size-4" />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="点踩"
+          :title="message.feedback?.rating === 'dislike' ? '取消点踩' : '点踩'"
+          :aria-pressed="message.feedback?.rating === 'dislike'"
+          :class="{ 'bg-muted text-foreground': message.feedback?.rating === 'dislike' }"
+          :disabled="saving"
+          @click="dislike"
+        >
+          <ThumbsDownIcon class="size-4" />
+        </Button>
+      </template>
+    </ButtonGroup>
+    <Dialog v-if="isAssistant" v-model:open="feedbackOpen">
         <DialogContent
           class="max-h-[calc(100dvh-2rem)] gap-5 overflow-y-auto sm:max-w-lg"
           :show-close-button="false"
@@ -173,7 +177,6 @@ function restoreFocus(event: Event) {
             {{ saving ? '提交中…' : '提交反馈' }}
           </Button>
         </DialogContent>
-      </Dialog>
-    </template>
+    </Dialog>
   </div>
 </template>
