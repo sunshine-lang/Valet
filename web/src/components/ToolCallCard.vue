@@ -2,6 +2,8 @@
 import { ChevronRightIcon, FilePenLineIcon, FileTextIcon, GlobeIcon, LoaderCircleIcon, WrenchIcon } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import JsonBlock from '@/components/JsonBlock.vue'
+import { Card, CardContent } from '@/components/ui/card'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { parseJson } from '@/lib/format'
 import type { StepStatus, ToolCall } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -86,30 +88,32 @@ const errorMessage = computed(() => {
 </script>
 
 <template>
-  <div>
-    <button
-      class="inline-flex max-w-full items-center gap-1.5 py-0.5 text-left text-[12px] text-muted-foreground/80 transition-colors hover:text-muted-foreground"
-      :aria-expanded="open"
-      @click="open = !open"
-    >
-      <LoaderCircleIcon v-if="status === 'running'" class="size-3 shrink-0 animate-spin" />
-      <component :is="icon" v-else class="size-3 shrink-0" />
-      <span class="shrink-0">{{ actions[call.name] ?? call.name }}</span>
-      <span v-if="target" class="truncate text-foreground/80" :title="target">{{ target }}</span>
-      <span>·</span>
-      <span>{{ statusLabel }}</span>
-      <ChevronRightIcon :class="cn('size-3 shrink-0 transition-transform', open && 'rotate-90')" />
-      <span v-if="errorMessage" class="min-w-0 truncate">{{ errorMessage }}</span>
-    </button>
-    <div v-if="open" class="mt-1.5 space-y-2 pl-4">
-      <div>
-        <div class="mb-1 text-[11px] font-medium text-muted-foreground">参数 · {{ call.name }}</div>
-        <JsonBlock :value="call.arguments" />
-      </div>
-      <div v-if="result">
-        <div class="mb-1 text-[11px] font-medium text-muted-foreground">结果</div>
-        <JsonBlock :value="result.content" />
-      </div>
-    </div>
-  </div>
+  <Collapsible v-model:open="open">
+    <Card size="sm" class="gap-0 py-1 shadow-none">
+      <CollapsibleTrigger
+        class="inline-flex max-w-full items-center gap-1.5 px-3 py-0.5 text-left text-[12px] text-muted-foreground/80 transition-colors hover:text-muted-foreground"
+      >
+        <LoaderCircleIcon v-if="status === 'running'" class="size-3 shrink-0 animate-spin" />
+        <component :is="icon" v-else class="size-3 shrink-0" />
+        <span class="shrink-0">{{ actions[call.name] ?? call.name }}</span>
+        <span v-if="target" class="truncate text-foreground/80" :title="target">{{ target }}</span>
+        <span>·</span>
+        <span>{{ statusLabel }}</span>
+        <ChevronRightIcon :class="cn('size-3 shrink-0 transition-transform', open && 'rotate-90')" />
+        <span v-if="errorMessage" class="min-w-0 truncate">{{ errorMessage }}</span>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <CardContent class="space-y-2 pt-1.5">
+          <div>
+            <div class="mb-1 text-[11px] font-medium text-muted-foreground">参数 · {{ call.name }}</div>
+            <JsonBlock :value="call.arguments" />
+          </div>
+          <div v-if="result">
+            <div class="mb-1 text-[11px] font-medium text-muted-foreground">结果</div>
+            <JsonBlock :value="result.content" />
+          </div>
+        </CardContent>
+      </CollapsibleContent>
+    </Card>
+  </Collapsible>
 </template>

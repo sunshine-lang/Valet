@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ChevronDownIcon, ChevronRightIcon } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { formatElapsed } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -64,29 +65,29 @@ const headline = computed(() => {
   if (props.status === 'cancelled') return '已取消'
   return '已完成'
 })
-
-function toggle() {
-  if (!props.hasBody) return
-  open.value = !open.value
-}
 </script>
 
 <template>
-  <div>
-    <button
-      type="button"
+  <Collapsible
+    :open="hasBody && open"
+    :disabled="!hasBody"
+    :unmount-on-hide="false"
+    @update:open="(value) => { if (hasBody) open = value }"
+  >
+    <CollapsibleTrigger
       :class="cn(
         'inline-flex items-center gap-1 py-0.5 text-left text-sm text-muted-foreground',
         hasBody && 'transition-colors hover:text-foreground/70',
       )"
-      @click="toggle"
     >
       <span>{{ headline }} {{ formatElapsed(elapsedMs) }}</span>
       <ChevronDownIcon v-if="hasBody && open" class="size-3.5 shrink-0" />
       <ChevronRightIcon v-else-if="hasBody" class="size-3.5 shrink-0" />
-    </button>
-    <div v-show="open && hasBody" class="mt-4 space-y-3.5">
-      <slot />
-    </div>
-  </div>
+    </CollapsibleTrigger>
+    <CollapsibleContent class="overflow-hidden">
+      <div class="mt-4 space-y-3.5">
+        <slot />
+      </div>
+    </CollapsibleContent>
+  </Collapsible>
 </template>

@@ -3,8 +3,19 @@ import { ExternalLinkIcon, EyeIcon, EyeOffIcon, LoaderCircleIcon } from '@lucide
 import { computed, onMounted, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardFooter } from '@/components/ui/card'
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+  FieldTitle,
+} from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Switch } from '@/components/ui/switch'
 import {
   Select,
@@ -237,118 +248,118 @@ async function testConnection() {
 </script>
 
 <template>
-  <div class="max-w-xl space-y-4">
-      <div v-if="loaded" class="space-y-4 rounded-2xl border p-5">
-        <div class="space-y-1.5">
-          <div class="flex items-center justify-between gap-2">
-            <Label>供应商（OpenAI 兼容 API）</Label>
-            <a
-              v-if="currentProvider?.docs_url"
-              :href="currentProvider.docs_url"
-              :aria-label="`查看${currentProvider.name}官方 API 文档`"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
-            >
-              查看文档
-              <ExternalLinkIcon class="size-3.5" aria-hidden="true" />
-            </a>
-          </div>
-          <Select :model-value="provider" @update:model-value="(value) => onProvider(String(value))">
-            <SelectTrigger class="w-full"><SelectValue placeholder="选择供应商" /></SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="item in providers" :key="item.id" :value="item.id">{{ item.name }}</SelectItem>
-            </SelectContent>
-          </Select>
-          <p class="text-xs text-muted-foreground">当前项目已验证阿里云百炼的 12 个模型。填写 API Key 后可先测试连接，再保存配置。</p>
+  <Card v-if="loaded" class="max-w-xl">
+    <CardContent class="space-y-4">
+      <Field>
+        <div class="flex items-center justify-between gap-2">
+          <FieldLabel>供应商（OpenAI 兼容 API）</FieldLabel>
+          <a
+            v-if="currentProvider?.docs_url"
+            :href="currentProvider.docs_url"
+            :aria-label="`查看${currentProvider.name}官方 API 文档`"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
+          >
+            查看文档
+            <ExternalLinkIcon class="size-3.5" aria-hidden="true" />
+          </a>
         </div>
+        <Select :model-value="provider" @update:model-value="(value) => onProvider(String(value))">
+          <SelectTrigger class="w-full"><SelectValue placeholder="选择供应商" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem v-for="item in providers" :key="item.id" :value="item.id">{{ item.name }}</SelectItem>
+          </SelectContent>
+        </Select>
+        <FieldDescription class="text-xs">当前项目已验证阿里云百炼的 12 个模型。填写 API Key 后可先测试连接，再保存配置。</FieldDescription>
+      </Field>
 
-        <div class="space-y-1.5">
-          <Label for="api-base">接口地址</Label>
-          <Input
-            id="api-base"
-            v-model="apiBase"
-            :placeholder="currentProvider?.base_url || 'https://api.example.com/v1'"
-            autocomplete="off"
-          />
-          <p v-if="provider !== 'custom' && currentProvider?.base_url" class="text-xs text-muted-foreground">
-            留空则使用 {{ currentProvider.base_url }}
-          </p>
-        </div>
+      <Field>
+        <FieldLabel for="api-base">接口地址</FieldLabel>
+        <Input
+          id="api-base"
+          v-model="apiBase"
+          :placeholder="currentProvider?.base_url || 'https://api.example.com/v1'"
+          autocomplete="off"
+        />
+        <FieldDescription v-if="provider !== 'custom' && currentProvider?.base_url" class="text-xs">
+          留空则使用 {{ currentProvider.base_url }}
+        </FieldDescription>
+      </Field>
 
-        <div class="space-y-1.5">
-          <Label for="api-key">API Key</Label>
-          <div class="flex gap-2">
-            <div class="relative min-w-0 flex-1">
-              <Input
-                id="api-key"
-                v-model="apiKey"
-                :type="showKey ? 'text' : 'password'"
-                class="pr-9"
-                :placeholder="keyPlaceholder"
-                autocomplete="off"
-              />
-              <button
-                type="button"
-                class="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+      <Field>
+        <FieldLabel for="api-key">API Key</FieldLabel>
+        <div class="flex gap-2">
+          <InputGroup class="min-w-0 flex-1">
+            <InputGroupInput
+              id="api-key"
+              v-model="apiKey"
+              :type="showKey ? 'text' : 'password'"
+              :placeholder="keyPlaceholder"
+              autocomplete="off"
+            />
+            <InputGroupAddon align="inline-end">
+              <InputGroupButton
+                :aria-label="showKey ? '隐藏 API Key' : '显示 API Key'"
                 @click="showKey = !showKey"
               >
-                <EyeOffIcon v-if="showKey" class="size-4" />
-                <EyeIcon v-else class="size-4" />
-              </button>
-            </div>
-            <Button variant="outline" size="sm" class="h-9 shrink-0 rounded-lg" :disabled="testing" @click="testConnection">
-              <LoaderCircleIcon v-if="testing" class="animate-spin" />
-              测试连接
-            </Button>
-          </div>
+                <EyeOffIcon v-if="showKey" />
+                <EyeIcon v-else />
+              </InputGroupButton>
+            </InputGroupAddon>
+          </InputGroup>
+          <Button variant="outline" size="sm" class="h-9 shrink-0 rounded-lg" :disabled="testing" @click="testConnection">
+            <LoaderCircleIcon v-if="testing" class="animate-spin" />
+            测试连接
+          </Button>
         </div>
+      </Field>
 
-        <div class="space-y-1.5">
-          <Label for="model-name">模型</Label>
-          <Select
-            v-if="currentProvider?.models.length"
-            :model-value="modelChoice"
-            @update:model-value="(value) => onModelChoice(String(value))"
-          >
-            <SelectTrigger id="model-name" class="w-full"><SelectValue placeholder="选择模型" /></SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="item in currentProvider.models" :key="item.id" :value="item.id">
-                {{ item.label }}
-              </SelectItem>
-              <SelectItem :value="OTHER_MODEL">其他模型…</SelectItem>
-            </SelectContent>
-          </Select>
-          <Input
-            v-if="!currentProvider?.models.length || modelChoice === OTHER_MODEL"
-            id="model-id"
-            v-model="model"
-            class="font-mono"
-            placeholder="输入模型 ID，例如 gpt-4.1"
-            maxlength="128"
-            autocomplete="off"
-          />
-          <p v-if="capabilityText" class="text-xs text-muted-foreground">{{ capabilityText }}</p>
-        </div>
+      <Field>
+        <FieldLabel for="model-name">模型</FieldLabel>
+        <Select
+          v-if="currentProvider?.models.length"
+          :model-value="modelChoice"
+          @update:model-value="(value) => onModelChoice(String(value))"
+        >
+          <SelectTrigger id="model-name" class="w-full"><SelectValue placeholder="选择模型" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem v-for="item in currentProvider.models" :key="item.id" :value="item.id">
+              {{ item.label }}
+            </SelectItem>
+            <SelectItem :value="OTHER_MODEL">其他模型…</SelectItem>
+          </SelectContent>
+        </Select>
+        <Input
+          v-if="!currentProvider?.models.length || modelChoice === OTHER_MODEL"
+          id="model-id"
+          v-model="model"
+          class="font-mono"
+          placeholder="输入模型 ID，例如 gpt-4.1"
+          maxlength="128"
+          autocomplete="off"
+        />
+        <FieldDescription v-if="capabilityText" class="text-xs">{{ capabilityText }}</FieldDescription>
+      </Field>
 
-        <template v-if="showAdvanced">
-        <div class="space-y-2">
-          <div class="text-sm font-medium">高级配置</div>
-          <p class="text-xs text-muted-foreground">目录里的模型会自动带上这些能力。只有自定义供应商，或手填的模型 ID，才需要自己选。</p>
-          <div class="divide-y rounded-xl border px-3">
-            <div v-for="item in checks" :key="item.key" class="flex items-center justify-between gap-4 py-3">
-              <span>
-                <span class="block text-[13px]">{{ item.label }}</span>
-                <span class="mt-0.5 block text-xs text-muted-foreground">{{ item.hint }}</span>
-              </span>
+      <template v-if="showAdvanced">
+        <FieldSet class="gap-3">
+          <FieldLegend variant="label" class="mb-0">高级配置</FieldLegend>
+          <FieldDescription class="text-xs">目录里的模型会自动带上这些能力。只有自定义供应商，或手填的模型 ID，才需要自己选。</FieldDescription>
+          <FieldGroup class="gap-0 divide-y rounded-xl border px-3">
+            <Field v-for="item in checks" :key="item.key" orientation="horizontal" class="py-3">
+              <FieldContent>
+                <FieldTitle class="text-[13px] font-normal">{{ item.label }}</FieldTitle>
+                <FieldDescription class="text-xs">{{ item.hint }}</FieldDescription>
+              </FieldContent>
               <Switch :model-value="item.get()" @update:model-value="(value) => item.set(value === true)" />
-            </div>
-          </div>
-        </div>
+            </Field>
+          </FieldGroup>
+        </FieldSet>
 
         <div class="grid grid-cols-2 gap-4">
-          <div class="space-y-1.5">
-            <Label for="max-input">输入</Label>
+          <Field>
+            <FieldLabel for="max-input">输入</FieldLabel>
             <Input
               id="max-input"
               :model-value="inputText"
@@ -367,9 +378,9 @@ async function testConnection() {
                 {{ preset.label }}
               </button>
             </div>
-          </div>
-          <div class="space-y-1.5">
-            <Label for="max-output">输出</Label>
+          </Field>
+          <Field>
+            <FieldLabel for="max-output">输出</FieldLabel>
             <Input
               id="max-output"
               :model-value="outputText"
@@ -388,16 +399,15 @@ async function testConnection() {
                 {{ preset.label }}
               </button>
             </div>
-          </div>
+          </Field>
         </div>
-        </template>
-
-        <div class="flex justify-end border-t pt-4">
-          <Button size="sm" class="rounded-lg" :disabled="saving || !model.trim()" @click="save">
-            保存
-          </Button>
-        </div>
-      </div>
-      <p v-else class="text-sm text-muted-foreground">加载中…</p>
-  </div>
+      </template>
+    </CardContent>
+    <CardFooter class="justify-end border-t">
+      <Button size="sm" class="rounded-lg" :disabled="saving || !model.trim()" @click="save">
+        保存
+      </Button>
+    </CardFooter>
+  </Card>
+  <p v-else class="text-sm text-muted-foreground">加载中…</p>
 </template>
