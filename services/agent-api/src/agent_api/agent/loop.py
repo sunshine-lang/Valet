@@ -23,6 +23,7 @@ from agent_api.agent.context import (
 )
 from agent_api.agent.guardrails import Guardrails
 from agent_api.agent.settings import AgentSettings
+from agent_api.agent.term_card import LOOKUP, TermCard, check_card, requested_card
 from agent_api.config import Settings, get_settings
 from agent_api.db import Database
 from agent_api.llm import LLMClient, LLMRequest, LLMResult, TextDelta, ThinkingDelta, estimate_cost
@@ -33,7 +34,7 @@ from agent_api.tools import ToolContext, ToolError, ToolRegistry
 from agent_api.tools.files import FILE_GUIDE, FILE_TOOL_NAMES
 from agent_api.tools.processes import ProcessManager
 from agent_api.tracing import TraceExporter, TraceRecorder
-from agent_api.tracing.recorder import Emit
+from agent_api.tracing.recorder import Emit, serialize_run
 from agent_api.uploads import redact_llm_messages
 from agent_api.workspace import Workspace, allow_outside
 
@@ -152,6 +153,7 @@ class _RunState:
     cancellation: RunCancellation
     emit: Emit
     inbox: SteeringInbox | None = None
+    card: TermCard | None = None
     started: float = field(default_factory=time.monotonic)
     consecutive_failures: int = 0
     partial_text: list[str] = field(default_factory=list)
@@ -265,6 +267,8 @@ class AgentRunner:
                     processes=self.processes,
                 ),
                 history=history,
+                card=requested_card(history, run.id) if self.environment.term_card_verification
+                else None,
                 cancellation=cancellation or RunCancellation(),
                 emit=emit,
                 inbox=inbox,
@@ -283,7 +287,9 @@ class AgentRunner:
                 pending = pause
                 outcome = _Outcome("awaiting_confirmation", "confirmation_required")
             except _StreamIdle as stalled:
-                if stalled.had_text:
+                if state.card:
+                    outcome = await self._check_delivery(state, allow_repair=False)
+                elif stalled.had_text:
                     outcome = _Outcome("completed", "stream_idle")
                 else:
                     error = f"模型超过 {settings.stream_idle_s} 秒没有新输出"
@@ -345,15 +351,29 @@ class AgentRunner:
             s.cancellation.check()
             if s.run.llm_calls >= s.settings.max_steps:
                 await self._guardrail_stop(s, "max_steps", f"已达到最大步数 {s.settings.max_steps}")
+                if s.card:
+                    return await self._check_delivery(s, allow_repair=False)
                 await self._call_llm(s, with_tools=False, note=MAX_STEPS_NOTE)
                 return _Outcome("completed", "max_steps")
             if self._over_budget(s):
+                if s.card:
+                    await self.processes.stop_run(s.run.id)
+                    return await self._check_delivery(s, allow_repair=False)
                 return await self._finish_on_budget(s)
 
+            if s.card and not (s.card.term and s.card.path):
+                reason = "请指定要查的词条和交付路径，例如 /术语卡 Harness /outputs/harness.md。"
+                await self._append_message(s, role="assistant", content=reason)
+                return _Outcome("completed", "delivery_needs_input")
             result = await self._call_llm(s, with_tools=True)
             if not result.tool_calls:
                 if await self._absorb_steering(s):
                     continue
+                if s.card:
+                    outcome = await self._check_delivery(s, allow_repair=True)
+                    if outcome is None:
+                        continue
+                    return outcome
                 return _Outcome("completed", "final_answer")
 
             await self._process_pending_tool_calls(s, None)
@@ -364,13 +384,52 @@ class AgentRunner:
                 await self._guardrail_stop(
                     s, "consecutive_failures", f"工具已连续失败 {s.consecutive_failures} 次"
                 )
+                if s.card:
+                    return await self._check_delivery(s, allow_repair=False)
                 await self._call_llm(s, with_tools=False, note=FAILURES_NOTE)
                 return _Outcome("failed", "consecutive_tool_failures")
+
+    async def _check_delivery(self, s: _RunState, *, allow_repair: bool) -> _Outcome | None:
+        card = s.card
+        assert card is not None
+        previous = s.run.delivery or {}
+        after = (previous.get("check_seq", 0)
+                 if previous.get("request_seq") == card.request_seq else 0)
+        issues, file_id = await check_card(s.db, s.run.id, card, write_after=after)
+        lookup_enabled = (s.settings.tool_calling and LOOKUP in s.settings.enabled_tools
+                          and self.registry.get(LOOKUP) is not None)
+        if issues and not lookup_enabled:
+            issues.append("请配置并启用本地术语表的 lookup_term 工具。")
+        can_retry = (allow_repair and lookup_enabled and not after
+                     and s.run.llm_calls < s.settings.max_steps and not self._over_budget(s))
+        status = "passed" if not issues else "needs_repair" if can_retry else "failed"
+        step = await s.recorder.start("guardrail", "term_card_check",
+                                      input={"term": card.term, "path": card.path})
+        report = {"status": status, "term": card.term, "path": card.path, "issues": issues,
+                  "file_step_id": file_id, "check_seq": step.seq, "request_seq": card.request_seq}
+        s.run.delivery = report
+        await s.recorder.end(step, "blocked" if issues else "ok", output=report)
+        await s.emit("run.updated", serialize_run(s.run))
+        if status == "needs_repair":
+            return None
+        if issues:
+            error = "验收未通过。" + "".join(issues)
+            await self._append_message(s, role="assistant", content=error)
+            return _Outcome("failed", "delivery_unverified", error)
+        await self._append_message(
+            s, role="assistant", content=f"术语卡验收通过。文件已保存到 {card.path}。"
+        )
+        return _Outcome("completed", "delivery_verified")
 
     async def _call_llm(self, s: _RunState, *, with_tools: bool, note: str = "") -> LLMResult:
         system_prompt = (
             f"{s.settings.system_prompt}\n\n{note}" if note else s.settings.system_prompt
         )
+        if s.card:
+            system_prompt += "\n\n" + s.card.instructions()
+            report = s.run.delivery or {}
+            if report.get("status") == "needs_repair":
+                system_prompt += "\n验收待修正。" + "".join(report["issues"]) + "请修正并重新写入。"
         if any(name in s.settings.enabled_tools for name in FILE_TOOL_NAMES):
             system_prompt = f"{system_prompt}\n{FILE_GUIDE}"
         if s.settings.thinking_effort != "off":
@@ -453,10 +512,13 @@ class AgentRunner:
                 "gen_ai.usage.output_tokens": result.output_tokens,
             },
         )
+        # 候选答复留在追踪里，聊天对交付任务只发布经过验收的结论。
+        if s.card and not result.tool_calls:
+            return result
         await self._append_message(
             s,
             role="assistant",
-            content=result.content,
+            content="" if s.card else result.content,
             reasoning=result.reasoning or None,
             tool_calls=[tc.to_dict() for tc in result.tool_calls] or None,
         )
@@ -481,8 +543,9 @@ class AgentRunner:
                         "message.thinking", {"run_id": str(s.run.id), "text": event.text}
                     )
                 elif isinstance(event, TextDelta):
-                    s.partial_text.append(event.text)
-                    await s.emit("message.delta", {"run_id": str(s.run.id), "text": event.text})
+                    if not s.card:
+                        s.partial_text.append(event.text)
+                        await s.emit("message.delta", {"run_id": str(s.run.id), "text": event.text})
                 else:
                     result = event
         finally:
@@ -521,6 +584,11 @@ class AgentRunner:
             attachments=item.get("attachments"),
             skill_names=item.get("skill_names"),
         )
+        if self.environment.term_card_verification:
+            card = requested_card(s.history, s.run.id)
+            if card != s.card:
+                s.run.delivery = None
+            s.card = card
         return True
 
     async def _process_pending_tool_calls(

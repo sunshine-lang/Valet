@@ -5,11 +5,11 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from openai import APIConnectionError, APIStatusError
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import delete, func, select
@@ -40,6 +40,7 @@ from agent_api.skills import builtin_names, find_in_catalog, load_catalog, resol
 from agent_api.skills.importer import SkillImportError, import_skill_zip
 from agent_api.tools import ToolRegistry
 from agent_api.tracing import serialize_run, serialize_step
+from agent_api.tracing.hooks import FILE_WRITE_ATTRIBUTE
 from agent_api.tracing.recorder import iso_utc
 from agent_api.uploads import AttachmentError
 from agent_api.workspace import Workspace, WorkspaceError
@@ -521,6 +522,23 @@ async def get_run(run_id: uuid.UUID, db: DbSession) -> dict[str, Any]:
         raise HTTPException(404, "运行不存在")
     steps = await db.scalars(select(Step).where(Step.run_id == run_id).order_by(Step.seq))
     return {"run": serialize_run(run), "steps": [serialize_step(s) for s in steps]}
+
+
+@router.get("/runs/{run_id}/steps/{step_id}/file")
+async def download_file_version(run_id: uuid.UUID, step_id: uuid.UUID, db: DbSession) -> Response:
+    row = (await db.execute(
+        select(Step.attributes, Step.file_content).where(
+            Step.run_id == run_id, Step.id == step_id, Step.file_content.is_not(None),
+        )
+    )).one_or_none()
+    if row is None:
+        raise HTTPException(404, "这一步没有可下载的文件版本")
+    attributes, content = row
+    filename = Path(attributes[FILE_WRITE_ATTRIBUTE]["path"]).name
+    return Response(content, media_type="application/octet-stream", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 # ---------- 智能体配置 / 工具 / 模型 ----------

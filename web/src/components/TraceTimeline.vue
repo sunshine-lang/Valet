@@ -26,6 +26,7 @@ const TYPE_META = {
 } as const
 
 const GUARDRAIL_LABELS: Record<string, string> = {
+  term_card_check: '术语卡交付验收',
   confirmation_required: '等待用户确认',
   tool_blocked: '工具被拦截',
   max_steps: '达到最大步数',

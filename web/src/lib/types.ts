@@ -95,6 +95,13 @@ export interface Run {
   session_id: string
   status: RunStatus
   stop_reason: string | null
+  delivery?: {
+    status: 'passed' | 'needs_repair' | 'failed'
+    path: string
+    request_seq: number
+    issues: string[]
+    file_step_id: string | null
+  } | null
   error: string | null
   input_text: string
   config_snapshot: Partial<AgentConfig> | null
@@ -231,6 +238,7 @@ export type StreamEvent =
   | { event: 'run.started'; data: { run: Run; user_message: Message } }
   | { event: 'run.resumed'; data: { run: Run } }
   | { event: 'run.finished'; data: Run }
+  | { event: 'run.updated'; data: Run }
   | { event: 'message.delta'; data: { run_id: string; text: string } }
   | { event: 'message.thinking'; data: { run_id: string; text: string } }
   | { event: 'message.completed'; data: Message }
