@@ -35,7 +35,14 @@ from agent_api.llm.providers import (
     resolve_credentials,
 )
 from agent_api.models import AgentConfig, ChatSession, Message, Run, ScheduledTask, Step, utcnow
-from agent_api.schedules import EFFORTS, REPEATS, apply_schedule, serialize_task
+from agent_api.schedules import (
+    EFFORTS,
+    REPEATS,
+    apply_schedule,
+    fire_due,
+    schedule_fields,
+    serialize_task,
+)
 from agent_api.skills import builtin_names, find_in_catalog, load_catalog, resolve_catalog
 from agent_api.skills.importer import SkillImportError, import_skill_zip
 from agent_api.tools import ToolRegistry
@@ -753,6 +760,8 @@ class ScheduleBody(BaseModel):
 
     @model_validator(mode="after")
     def known_choices(self) -> "ScheduleBody":
+        if not self.name.strip() or not self.prompt.strip():
+            raise ValueError("请填写任务名称和提示词")
         if self.repeat not in REPEATS:
             raise ValueError("未知的重复方式")
         if self.effort not in EFFORTS:
@@ -776,13 +785,15 @@ class ScheduleBody(BaseModel):
 
 
 def _fill_task(task: ScheduledTask, body: ScheduleBody) -> None:
+    previous = schedule_fields(task) if task.enabled and task.start_error else None
     data = body.model_dump()
     if data["weekdays"]:
         data["weekday"] = min(data["weekdays"])
     for key, value in data.items():
         setattr(task, key, value)
     task.updated_at = utcnow()
-    apply_schedule(task)
+    if not task.enabled or previous != schedule_fields(task):
+        apply_schedule(task)
 
 
 @router.get("/schedules")
@@ -810,6 +821,15 @@ async def update_schedule(task_id: uuid.UUID, body: ScheduleBody, db: DbSession)
     _fill_task(task, body)
     await db.commit()
     await db.refresh(task)
+    return serialize_task(task)
+
+
+@router.post("/schedules/{task_id}/retry")
+async def retry_schedule(task_id: uuid.UUID, db: DbSession, manager: Manager) -> dict[str, Any]:
+    await fire_due(manager.db, manager, retry_task_id=task_id)
+    task = await db.get(ScheduledTask, task_id)
+    if task is None:
+        raise HTTPException(404, "定时任务不存在")
     return serialize_task(task)
 
 

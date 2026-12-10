@@ -61,6 +61,8 @@ def _add_missing_columns(connection) -> None:
         connection.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN weekdays JSON"))
     if "once_on" not in schedule_columns:
         connection.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN once_on VARCHAR(10)"))
+    if "start_error" not in schedule_columns:
+        connection.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN start_error TEXT"))
 
 
 class Database:

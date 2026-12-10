@@ -78,7 +78,7 @@ class Run(Base):
     session_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("chat_sessions.id", ondelete="CASCADE"), index=True
     )
-    # running | awaiting_confirmation | completed | failed | cancelled
+    # queued（已保存的定时运行）| running | awaiting_confirmation | completed | failed | cancelled
     status: Mapped[str] = mapped_column(String(32), default="running")
     stop_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -149,6 +149,7 @@ class ScheduledTask(Base):
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_session_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    start_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

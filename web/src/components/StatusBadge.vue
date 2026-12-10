@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 const props = defineProps<{ status: string; class?: string }>()
 
 const META: Record<string, { label: string; tone: string }> = {
+  queued: { label: '等待启动', tone: 'bg-muted text-muted-foreground' },
   running: { label: '运行中', tone: 'bg-blue-500/10 text-blue-700 dark:text-blue-300' },
   awaiting_confirmation: { label: '待确认', tone: 'bg-amber-500/12 text-amber-700 dark:text-amber-300' },
   pending: { label: '待确认', tone: 'bg-amber-500/12 text-amber-700 dark:text-amber-300' },

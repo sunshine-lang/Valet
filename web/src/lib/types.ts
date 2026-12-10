@@ -1,4 +1,4 @@
-export type RunStatus = 'running' | 'awaiting_confirmation' | 'completed' | 'failed' | 'cancelled'
+export type RunStatus = 'queued' | 'running' | 'awaiting_confirmation' | 'completed' | 'failed' | 'cancelled'
 
 export type StepType = 'llm_call' | 'tool_call' | 'guardrail'
 
@@ -223,6 +223,7 @@ export interface ScheduledTask {
   enabled: boolean
   next_run_at: string | null
   last_run_at: string | null
+  start_error: string | null
   last_session_id: string | null
   created_at: string
 }
