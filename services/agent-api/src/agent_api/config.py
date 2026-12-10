@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     skills_dir: str = ""
     user_skills_dir: str = ""
     mcp_stdio_server: MCPStdioServer | None = None
+    term_card_verification: bool = True
 
 
 @lru_cache

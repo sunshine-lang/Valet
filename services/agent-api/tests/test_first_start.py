@@ -208,6 +208,7 @@ async def test_unconfigured_due_task_waits_until_credentials_are_saved(first_sta
         assert task.enabled is True
         assert task.next_run_at is not None
         assert task.last_run_at is None
+        assert task.start_error
     config = (await client.get("/api/agent-config")).json()["config"]
     await client.put("/api/agent-config", json={**config, "api_key": "schedule-test-key"})
     llm.script(text("配置完成后执行"))

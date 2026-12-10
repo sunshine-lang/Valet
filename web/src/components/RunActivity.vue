@@ -57,6 +57,7 @@ const elapsedMs = computed(() => {
 })
 
 const headline = computed(() => {
+  if (props.status === 'queued') return '等待启动'
   if (props.working || props.status === 'running' || props.status === 'awaiting_confirmation') {
     return '正在努力完成任务'
   }

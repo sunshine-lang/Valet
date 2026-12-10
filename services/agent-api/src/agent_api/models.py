@@ -10,6 +10,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     Uuid,
@@ -77,12 +78,13 @@ class Run(Base):
     session_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("chat_sessions.id", ondelete="CASCADE"), index=True
     )
-    # running | awaiting_confirmation | completed | failed | cancelled
+    # queued（已保存的定时运行）| running | awaiting_confirmation | completed | failed | cancelled
     status: Mapped[str] = mapped_column(String(32), default="running")
     stop_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     input_text: Mapped[str] = mapped_column(Text, default="")
     config_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    delivery: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     llm_calls: Mapped[int] = mapped_column(Integer, default=0)
     tool_calls: Mapped[int] = mapped_column(Integer, default=0)
     input_tokens: Mapped[int] = mapped_column(Integer, default=0)
@@ -110,6 +112,8 @@ class Step(Base):
     output: Mapped[Any] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     attributes: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # 单独下载时才加载原件，运行详情和 SSE 只传版本元数据。
+    file_content: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
     input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cost_cny: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -145,6 +149,7 @@ class ScheduledTask(Base):
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_session_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    start_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

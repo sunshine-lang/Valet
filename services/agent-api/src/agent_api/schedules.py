@@ -8,13 +8,14 @@ from calendar import monthrange
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
-from agent_api.agent.runs import EventStream, RunManager
+from agent_api.agent.runs import RunManager
+from agent_api.agent.settings import AgentSettings
 from agent_api.config import get_settings
 from agent_api.db import Database
 from agent_api.llm.providers import ModelConfigurationError
-from agent_api.models import ChatSession, ScheduledTask, as_utc, utcnow
+from agent_api.models import ScheduledTask, as_utc, utcnow
 from agent_api.tracing.recorder import iso_utc
 
 log = logging.getLogger(__name__)
@@ -187,11 +188,12 @@ def serialize_task(task: ScheduledTask) -> dict:
         "next_run_at": iso_utc(task.next_run_at) if task.next_run_at else None,
         "last_run_at": iso_utc(task.last_run_at) if task.last_run_at else None,
         "last_session_id": str(task.last_session_id) if task.last_session_id else None,
+        "start_error": task.start_error,
         "created_at": iso_utc(task.created_at),
     }
 
 
-def _task_kwargs(task: ScheduledTask) -> dict:
+def schedule_fields(task: ScheduledTask) -> dict:
     return {
         "repeat": task.repeat,
         "interval_minutes": task.interval_minutes,
@@ -209,84 +211,75 @@ def _task_kwargs(task: ScheduledTask) -> dict:
 
 
 def apply_schedule(task: ScheduledTask, after: datetime | None = None) -> None:
+    task.start_error = None
     task.next_run_at = (
-        compute_next(**_task_kwargs(task), after=after or utcnow()) if task.enabled else None
+        compute_next(**schedule_fields(task), after=after or utcnow()) if task.enabled else None
     )
 
 
-async def _drain(stream: EventStream) -> None:
-    with contextlib.suppress(Exception):
-        async for _chunk in stream.sse():
-            pass
-
-
-async def fire_due(db: Database, manager: RunManager, now: datetime | None = None) -> int:
-    """触发所有已到点的任务。返回实际发起的次数。"""
-    try:
-        await manager.configured_settings()
-    except ModelConfigurationError:
-        return 0
+async def fire_due(
+    db: Database, manager: RunManager, now: datetime | None = None,
+    *, retry_task_id: uuid.UUID | None = None,
+) -> int:
+    """领取到点的任务。手动重试仅处理指定任务尚未启动的那一次。"""
     moment = as_utc(now or utcnow())
+    due = [ScheduledTask.enabled.is_(True), ScheduledTask.next_run_at <= moment]
+    if retry_task_id is not None:
+        due.extend([ScheduledTask.id == retry_task_id, ScheduledTask.start_error.is_not(None)])
+    try:
+        settings = await manager.configured_settings()
+    except ModelConfigurationError as error:
+        async with db.sessionmaker.begin() as session:
+            await session.execute(update(ScheduledTask).where(*due).values(start_error=str(error)))
+        if retry_task_id is not None:
+            raise
+        return 0
+    if retry_task_id is None:
+        await manager.resume_scheduled()
     async with db.sessionmaker() as session:
-        due = list(
-            await session.scalars(
-                select(ScheduledTask).where(
-                    ScheduledTask.enabled.is_(True),
-                    ScheduledTask.next_run_at.is_not(None),
-                    ScheduledTask.next_run_at <= moment,
-                )
-            )
-        )
-        ids = [task.id for task in due]
+        slots = (await session.execute(
+            select(ScheduledTask.id, ScheduledTask.next_run_at).where(*due)
+        )).all()
     fired = 0
-    for task_id in ids:
-        if await _fire_one(db, manager, task_id, moment):
+    for task_id, scheduled_at in slots:
+        if await _fire_one(db, manager, settings, task_id, scheduled_at, moment):
             fired += 1
     return fired
 
 
-async def _fire_one(db: Database, manager: RunManager, task_id: uuid.UUID, now: datetime) -> bool:
-    async with db.sessionmaker() as session:
-        task = await session.get(ScheduledTask, task_id)
-        if task is None or not task.enabled or task.next_run_at is None:
-            return False
-        if as_utc(task.next_run_at) > now:
-            return False
-        prompt = task.prompt.strip()
-        effort = task.effort
-        name = task.name.strip() or "定时任务"
-        if task.repeat == "once":
-            task.enabled = False
-            task.next_run_at = None
-        else:
-            following = compute_next(**_task_kwargs(task), after=now)
-            task.next_run_at = following
-            if following is None:
-                task.enabled = False
-        task.last_run_at = now
-        task.updated_at = now
-        chat = ChatSession(title=name[:40])
-        session.add(chat)
-        await session.flush()
-        task.last_session_id = chat.id
-        await session.commit()
-        session_id = chat.id
-
-    if not prompt:
-        return False
+async def _fire_one(
+    db: Database, manager: RunManager, settings: AgentSettings,
+    task_id: uuid.UUID, scheduled_at: datetime, now: datetime,
+) -> bool:
+    slot = (
+        ScheduledTask.id == task_id,
+        ScheduledTask.enabled.is_(True),
+        ScheduledTask.next_run_at == scheduled_at,
+    )
     try:
-        result = await manager.start(session_id, prompt, effort=effort)
-    except Exception:
+        async with db.sessionmaker() as session:
+            # 在写事务中再次核对触发点，同时到达的定时检查和重试只会领走一次。
+            task = await session.scalar(
+                update(ScheduledTask).where(*slot).values(start_error=None).returning(ScheduledTask)
+            )
+            if task is None:
+                return False
+            if not task.prompt.strip():
+                raise ValueError("任务提示词为空")
+            following = (
+                None if task.repeat == "once" else compute_next(**schedule_fields(task), after=now)
+            )
+            task.next_run_at = following
+            task.enabled = following is not None
+            task.last_run_at = task.updated_at = now
+            await manager.start_scheduled(session, task, settings)
+        return True
+    except Exception as error:
         log.exception("定时任务 %s 启动失败", task_id)
+        message = f"创建运行失败（{type(error).__name__}）。"
+        async with db.sessionmaker.begin() as session:
+            await session.execute(update(ScheduledTask).where(*slot).values(start_error=message))
         return False
-    if isinstance(result, EventStream):
-        asyncio.create_task(_drain(result))
-    async with db.sessionmaker() as session:
-        chat = await session.get(ChatSession, session_id)
-        if chat is not None:
-            chat.title = name[:40]
-            await session.commit()
-    return True
 
 
 class ScheduleClock:

@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from sqlalchemy import inspect, text
+from sqlalchemy import LargeBinary, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -28,6 +28,15 @@ def _add_missing_columns(connection) -> None:
     if "feedback" not in columns:
         connection.execute(text("ALTER TABLE messages ADD COLUMN feedback JSON"))
     tables = set(inspect(connection).get_table_names())
+    if "runs" in tables and "delivery" not in {
+        col["name"] for col in inspect(connection).get_columns("runs")
+    }:
+        connection.execute(text("ALTER TABLE runs ADD COLUMN delivery JSON"))
+    if "steps" in tables and "file_content" not in {
+        col["name"] for col in inspect(connection).get_columns("steps")
+    }:
+        binary_type = LargeBinary().compile(dialect=connection.dialect)
+        connection.execute(text(f"ALTER TABLE steps ADD COLUMN file_content {binary_type}"))
     if "chat_sessions" in tables:
         session_columns = {
             column["name"] for column in inspect(connection).get_columns("chat_sessions")
@@ -52,6 +61,8 @@ def _add_missing_columns(connection) -> None:
         connection.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN weekdays JSON"))
     if "once_on" not in schedule_columns:
         connection.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN once_on VARCHAR(10)"))
+    if "start_error" not in schedule_columns:
+        connection.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN start_error TEXT"))
 
 
 class Database:

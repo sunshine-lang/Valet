@@ -28,6 +28,22 @@ class Location:
     alias: str = ""
 
 
+class FileWriteResult(dict[str, object]):
+    """对模型仍返回 path 和 bytes。钩子额外拿到这一次写入的原始字节。"""
+
+    def __init__(self, location: Location, data: bytes) -> None:
+        super().__init__(path=location.virtual, bytes=len(data))
+        self.data = data
+        self.is_output = location.alias == "outputs"
+
+
+def _write_utf8(location: Location, content: str) -> FileWriteResult:
+    data = content.encode("utf-8")
+    if location.path.write_bytes(data) != len(data):
+        raise WorkspaceError("文件写入不完整")
+    return FileWriteResult(location, data)
+
+
 def _secret(name: str) -> bool:
     lowered = name.lower()
     if lowered in SECRET_NAMES or lowered.startswith(".env"):
@@ -131,9 +147,9 @@ class Workspace:
         if path.exists() and located.virtual not in self.read_paths:
             raise WorkspaceError("修改已有文件前请先 read_file")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        result = _write_utf8(located, content)
         self.read_paths.add(located.virtual)
-        return {"path": located.virtual, "bytes": path.stat().st_size}
+        return result
 
     def replace_text(self, virtual: str, old: str, new: str) -> dict[str, object]:
         if not old:
@@ -157,8 +173,7 @@ class Workspace:
         updated = text.replace(old, new, 1)
         if len(updated) > MAX_WRITE_CHARS:
             raise WorkspaceError(f"替换后的内容超过 {MAX_WRITE_CHARS} 个字符")
-        path.write_text(updated, encoding="utf-8")
-        return {"path": located.virtual, "bytes": path.stat().st_size}
+        return _write_utf8(located, updated)
 
     def _checked(self, virtual: str, *, write: bool) -> Location:
         located = self.locate(virtual)

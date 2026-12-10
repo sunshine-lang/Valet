@@ -72,6 +72,9 @@ export function parseJson(value: string | null | undefined): unknown {
 
 export const STOP_REASON_LABELS: Record<string, string> = {
   final_answer: '正常完成',
+  delivery_verified: '验收通过',
+  delivery_unverified: '验收未通过',
+  delivery_needs_input: '等待补充交付要求',
   max_steps: '达到最大步数',
   consecutive_tool_failures: '工具连续失败',
   confirmation_required: '等待确认',

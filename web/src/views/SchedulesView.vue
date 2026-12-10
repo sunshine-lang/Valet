@@ -23,7 +23,7 @@ import {
 } from '@lucide/vue'
 import { CalendarDate } from '@internationalized/date'
 import type { Component } from 'vue'
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import type { DateValue } from 'reka-ui'
 import {
   RangeCalendarCell,
@@ -104,6 +104,9 @@ const templates: { icon: Component; name: string; prompt: string; repeat: Repeat
 const router = useRouter()
 const tasks = ref<ScheduledTask[]>([])
 const loading = ref(true)
+const retryingId = ref<string | null>(null)
+let loadSequence = 0
+let refreshTimer: ReturnType<typeof setInterval>
 const saving = ref(false)
 const dialogOpen = ref(false)
 const editingId = ref<string | null>(null)
@@ -240,14 +243,29 @@ function formatWhen(value: string | null) {
   return new Date(value).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  const request = ++loadSequence
+  if (!silent) loading.value = true
   try {
-    tasks.value = await api.listSchedules()
+    const rows = await api.listSchedules()
+    if (request === loadSequence) tasks.value = rows
   } catch (error) {
-    toast.error(error instanceof ApiError ? error.message : '定时任务加载失败')
+    if (!silent && request === loadSequence) toast.error(error instanceof ApiError ? error.message : '定时任务加载失败')
   } finally {
-    loading.value = false
+    if (request === loadSequence) loading.value = false
+  }
+}
+
+async function retryTask(task: ScheduledTask) {
+  retryingId.value = task.id
+  try {
+    const result = await api.retrySchedule(task.id)
+    tasks.value = tasks.value.map(row => row.id === result.id ? result : row)
+    await load(true)
+  } catch (error) {
+    toast.error(error instanceof ApiError ? error.message : '重试失败')
+  } finally {
+    retryingId.value = null
   }
 }
 
@@ -552,7 +570,13 @@ function toggleTime() {
   })
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  refreshTimer = setInterval(() => {
+    if (!document.hidden && !dialogOpen.value && !loading.value && !retryingId.value) void load(true)
+  }, 20_000)
+})
+onUnmounted(() => clearInterval(refreshTimer))
 </script>
 
 <template>
@@ -580,8 +604,14 @@ onMounted(load)
               {{ scheduleText(task) }}
               <span v-if="task.valid_from || task.valid_until"> · {{ task.valid_from || '…' }} 至 {{ task.valid_until || '长期' }}</span>
             </div>
-            <div class="mt-1 text-[12px] text-muted-foreground">下次 {{ formatWhen(task.next_run_at) }}</div>
+            <div v-if="task.start_error && task.enabled" role="status" class="mt-1 text-[12px] text-amber-700 dark:text-amber-300">
+              待重试 · {{ task.start_error }} 下次检查时自动重试。
+            </div>
+            <div v-else class="mt-1 text-[12px] text-muted-foreground">{{ task.next_run_at ? '下次 ' : '' }}{{ formatWhen(task.next_run_at) }}</div>
           </button>
+          <Button v-if="task.start_error && task.enabled" size="sm" variant="outline" :disabled="retryingId !== null" @click="retryTask(task)">
+            {{ retryingId === task.id ? '重试中…' : '立即重试' }}
+          </Button>
           <button
             v-if="task.last_session_id"
             type="button"

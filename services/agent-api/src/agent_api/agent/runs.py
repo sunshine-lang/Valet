@@ -1,10 +1,12 @@
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
 from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_api.agent.context import serialize_message
 from agent_api.agent.loop import AgentRunner, Confirmation, RunCancellation, SteeringInbox
@@ -12,7 +14,7 @@ from agent_api.agent.settings import AgentSettings, default_system_prompt
 from agent_api.config import Settings, get_settings
 from agent_api.db import Database
 from agent_api.llm.providers import require_credentials
-from agent_api.models import AgentConfig, ChatSession, Message, Run, Step, utcnow
+from agent_api.models import AgentConfig, ChatSession, Message, Run, ScheduledTask, Step, utcnow
 from agent_api.tools.files import FILE_TOOL_NAMES
 from agent_api.tracing import serialize_run
 from agent_api.uploads import AttachmentError, save_attachment
@@ -20,6 +22,7 @@ from agent_api.workspace import Workspace
 
 _END = object()
 HEARTBEAT_S = 15.0
+log = logging.getLogger(__name__)
 
 
 class RunConflict(Exception):
@@ -33,11 +36,13 @@ class RunNotFound(Exception):
 class EventStream:
     """单次运行的事件队列。运行在独立任务里执行，客户端断开不会中断运行。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, buffered: bool = True) -> None:
         self._queue: asyncio.Queue[Any] = asyncio.Queue()
+        self._buffered = buffered
 
     async def emit(self, event: str, data: dict[str, Any]) -> None:
-        await self._queue.put((event, data))
+        if self._buffered:
+            await self._queue.put((event, data))
 
     def close(self) -> None:
         self._queue.put_nowait(_END)
@@ -97,6 +102,68 @@ class RunManager:
         )
         return settings
 
+    @staticmethod
+    def _new_turn(
+        db: AsyncSession, session_id: uuid.UUID, settings: AgentSettings,
+        content: str, seq: int, *, attachments: list | None = None,
+        skills: list[str] | None = None, status: str = "running", effort: str | None = None,
+    ) -> tuple[Run, Message]:
+        if effort in {"off", "low", "medium", "high", "max"}:
+            settings = settings.model_copy(update={
+                "thinking_effort": effort, "thinking": effort != "off",
+            })
+        run = Run(
+            id=uuid.uuid4(), session_id=session_id, status=status,
+            input_text=content or (attachments[0]["name"] if attachments else ""),
+            config_snapshot=settings.snapshot_dict(),
+        )
+        message = Message(
+            session_id=session_id, run_id=run.id, seq=seq, role="user", content=content,
+            attachments=attachments or None, skill_names=skills or None,
+        )
+        db.add_all([run, message])
+        return run, message
+
+    async def start_scheduled(
+        self, db: AsyncSession, task: ScheduledTask, settings: AgentSettings,
+    ) -> None:
+        """在领取到期计划的同一事务里建立会话、运行和首条消息。"""
+        chat = ChatSession(title=(task.name.strip() or "定时任务")[:40])
+        db.add(chat)
+        await db.flush()
+        task.last_session_id = chat.id
+        run, _ = self._new_turn(
+            db, chat.id, settings, task.prompt.strip(), 1, status="queued", effort=task.effort,
+        )
+        await db.flush()
+        ready = self._schedule_worker(run.id, chat.id)
+        committed = False
+        try:
+            await db.commit()
+            committed = True
+        finally:
+            if not ready.done():
+                ready.set_result(committed)
+
+    def _schedule_worker(self, run_id: uuid.UUID, session_id: uuid.UUID) -> asyncio.Future[bool]:
+        ready = asyncio.get_running_loop().create_future()
+        self._spawn(run_id, session_id, EventStream(buffered=False), None, scheduled_commit=ready)
+        return ready
+
+    async def resume_scheduled(self) -> None:
+        # 服务在提交成功后、执行前退出时，下一次轮询可以接手同一条运行。
+        async with self.db.sessionmaker() as db:
+            queued = (await db.execute(select(Run.id, Run.session_id).where(
+                Run.status == "queued"
+            ))).all()
+        for run_id, session_id in queued:
+            if run_id in self._tasks:
+                continue
+            try:
+                self._schedule_worker(run_id, session_id).set_result(True)
+            except Exception:
+                log.exception("定时运行 %s 暂时无法启动，下次轮询重试", run_id)
+
     async def start(
         self,
         session_id: uuid.UUID,
@@ -121,8 +188,6 @@ class RunManager:
         permission_mode: str | None = None,
     ) -> EventStream | dict[str, Any]:
         settings = await self.configured_settings()
-        if effort in {"off", "low", "medium", "high", "max"}:
-            settings = settings.model_copy(update={"thinking_effort": effort})
         async with self.db.sessionmaker() as s:
             session = await s.get(ChatSession, session_id)
             if session is None:
@@ -147,10 +212,12 @@ class RunManager:
             active = await s.scalars(
                 select(Run).where(
                     Run.session_id == session_id,
-                    Run.status.in_(["running", "awaiting_confirmation"]),
+                    Run.status.in_(["queued", "running", "awaiting_confirmation"]),
                 )
             )
             for prev in active:
+                if prev.status == "queued":
+                    raise RunConflict("定时运行正在等待启动")
                 if prev.status == "running" and prev.id in self._tasks:
                     return await self._steer(s, prev, session, text, stored, skills)
                 await self._supersede(s, prev)
@@ -163,23 +230,10 @@ class RunManager:
             visible = text.strip()
             if not visible and not stored and skills:
                 visible = "请按指定技能处理。"
-            run = Run(
-                session_id=session_id,
-                input_text=visible or (stored[0]["name"] if stored else ""),
-                config_snapshot=settings.snapshot_dict(),
+            run, user_msg = self._new_turn(
+                s, session_id, settings, visible, seq + 1, attachments=stored, skills=skills,
+                effort=effort,
             )
-            s.add(run)
-            await s.flush()
-            user_msg = Message(
-                session_id=session_id,
-                run_id=run.id,
-                seq=seq + 1,
-                role="user",
-                content=visible,
-                attachments=stored or None,
-                skill_names=skills or None,
-            )
-            s.add(user_msg)
             if seq == 0:
                 title = visible or (stored[0]["name"] if stored else "")
                 session.title = title.replace("\n", " ")[:40] or "新对话"
@@ -252,6 +306,7 @@ class RunManager:
         session_id: uuid.UUID,
         stream: EventStream,
         confirmation: Confirmation | None,
+        *, scheduled_commit: asyncio.Future[bool] | None = None,
     ) -> None:
         inbox = SteeringInbox()
         live = _LiveRun(session_id, stream, inbox)
@@ -259,6 +314,19 @@ class RunManager:
 
         async def _run() -> None:
             try:
+                if scheduled_commit is not None:
+                    if not await scheduled_commit:
+                        return
+                    try:
+                        async with self.db.sessionmaker.begin() as db:
+                            claimed = await db.scalar(update(Run).where(
+                                Run.id == run_id, Run.status == "queued"
+                            ).values(status="running").returning(Run.id))
+                    except Exception:
+                        log.exception("定时运行 %s 领取失败，下次轮询重试", run_id)
+                        return
+                    if claimed is None:
+                        return
                 await self.runner.execute(
                     run_id, stream.emit, confirmation, inbox, live.cancellation
                 )

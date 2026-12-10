@@ -108,6 +108,9 @@ export const useChatStore = defineStore('chat', () => {
         activeRunId.value = null
         draft.value = null
         break
+      case 'run.updated':
+        upsertRun(e.data)
+        break
     }
   }
 
@@ -136,7 +139,7 @@ export const useChatStore = defineStore('chat', () => {
   function handlerFor(sid: string) {
     return (e: StreamEvent) => {
       if (e.event === 'step.started' || e.event === 'step.completed') traces.upsertStep(e.data)
-      else if (e.event === 'run.finished') traces.upsertRun(e.data)
+      else if (e.event === 'run.finished' || e.event === 'run.updated') traces.upsertRun(e.data)
       if (sessionId.value === sid) handle(e)
     }
   }

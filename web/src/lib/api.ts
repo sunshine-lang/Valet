@@ -176,11 +176,12 @@ export const api = {
   listProviders: () => request<ProviderInfo[]>('/api/providers'),
   usageToday: () => request<Usage>('/api/usage/today'),
   listSchedules: () => request<ScheduledTask[]>('/api/schedules'),
-  createSchedule: (body: Omit<ScheduledTask, 'id' | 'next_run_at' | 'last_run_at' | 'last_session_id' | 'created_at'>) =>
+  createSchedule: (body: Omit<ScheduledTask, 'id' | 'next_run_at' | 'last_run_at' | 'last_session_id' | 'start_error' | 'created_at'>) =>
     request<ScheduledTask>('/api/schedules', { method: 'POST', body: JSON.stringify(body) }),
   updateSchedule: (
     id: string,
-    body: Omit<ScheduledTask, 'id' | 'next_run_at' | 'last_run_at' | 'last_session_id' | 'created_at'>,
+    body: Omit<ScheduledTask, 'id' | 'next_run_at' | 'last_run_at' | 'last_session_id' | 'start_error' | 'created_at'>,
   ) => request<ScheduledTask>(`/api/schedules/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  retrySchedule: (id: string) => request<ScheduledTask>(`/api/schedules/${id}/retry`, { method: 'POST' }),
   deleteSchedule: (id: string) => request<void>(`/api/schedules/${id}`, { method: 'DELETE' }),
 }

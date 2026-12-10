@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   ActivityIcon,
+  BookOpenIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   ClapperboardIcon,
@@ -85,6 +86,7 @@ const agentName = computed(() => sessions.agentName)
 const modelReady = computed(() => sessions.llmConfigured === true && sessions.backendOnline === true)
 
 const PROBES = [
+  { icon: BookOpenIcon, label: '制作术语卡', prompt: '从本地术语表查出 Harness 的最新释义，按项目约定的格式生成一张术语卡，保存到 /outputs/harness.md。' },
   { icon: CloudSunIcon, label: '杭州天气预报', prompt: '帮我查一下杭州今天的天气' },
   { icon: GitCompareIcon, label: '查找最近代码修改', prompt: '帮我看一下最近两次改动，好像给我项目改坏了' },
   { icon: ClapperboardIcon, label: '推荐几部经典电影', prompt: '推荐几部评分比较高的高分经典电影，并说明亮点' },
@@ -467,7 +469,16 @@ watch(
               />
 
               <div
-                v-if="g.run?.status === 'failed' && g.run.error"
+                v-if="g.run?.delivery?.request_seq === g.user.seq && g.run.delivery.status === 'needs_repair' && isWorking(g)"
+                role="status" class="rounded-lg bg-muted px-3 py-2 text-sm"
+              >待修正。{{ g.run.delivery.issues.join('') }}</div>
+              <a
+                v-if="g.run?.delivery?.request_seq === g.user.seq && g.run.delivery.status === 'passed' && g.run.delivery.file_step_id"
+                :href="`/api/runs/${g.run.id}/steps/${g.run.delivery.file_step_id}/file`"
+                download class="text-sm font-medium underline underline-offset-2"
+              >下载已验收的版本</a>
+              <div
+                v-if="g.run?.status === 'failed' && g.run.error && g.run.stop_reason !== 'delivery_unverified'"
                 class="flex flex-wrap items-center gap-3 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive"
               >
                 <p class="min-w-0 flex-1">{{ g.run.error }}</p>

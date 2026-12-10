@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_api.models import Run, Step, as_utc, utcnow
 from agent_api.tracing.exporter import TraceExporter
+from agent_api.tracing.hooks import record_file_write
 
 Emit = Callable[[str, dict[str, Any]], Awaitable[None]]
 
@@ -45,6 +46,7 @@ def serialize_run(run: Run) -> dict[str, Any]:
         "session_id": str(run.session_id),
         "status": run.status,
         "stop_reason": run.stop_reason,
+        "delivery": run.delivery,
         "error": run.error,
         "input_text": run.input_text,
         "config_snapshot": {
@@ -134,6 +136,7 @@ class TraceRecorder:
             self.run.llm_calls += 1
         elif step.type == "tool_call":
             self.run.tool_calls += 1
+            record_file_write(step)
         if self.open_step is step:
             self.open_step = None
         self.open_steps.pop(str(step.id), None)
