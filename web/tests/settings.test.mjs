@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { createPinia } from 'pinia'
 import ts from 'typescript'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { ApiError } from '../src/lib/api.ts'
 import { settingsLocation, settingsSection } from '../src/lib/settings.ts'
 import { composerShortcut, workspaceShortcut } from '../src/lib/shortcuts.ts'
 
@@ -74,7 +75,7 @@ const require = createRequire(import.meta.url)
 function configWith(api) {
   const store = {}
   new Function('require', 'exports', outputText)(
-    id => id === '@/lib/api' ? { api } : require(id), store,
+    id => id === '@/lib/api' ? { api, ApiError } : require(id), store,
   )
   return store.useAgentConfigStore(createPinia())
 }
@@ -128,4 +129,32 @@ test('保存时重开设置等待在途写入，重复提交不会再次写入',
   await saved
   assert.equal((await reopened).model, 'new')
   assert.equal(writes, 1)
+})
+
+test('保存前发现连接或模型已在别处改动，拒绝将旧表单的密钥和参数写入新目标', async () => {
+  const original = { provider: 'one', api_base: 'https://one.invalid', model: 'm1' }
+  for (const change of [{ provider: 'two' }, { api_base: 'https://two.invalid' }, { model: 'm2' }]) {
+    let writes = 0
+    const settings = configWith({
+      async getAgentConfig() { return { config: { ...original, ...change } } },
+      async updateAgentConfig() { writes++ },
+    })
+    await assert.rejects(settings.save(() => ({ api_key: 'fixture' }), original), { status: 409 })
+    assert.equal(writes, 0)
+    assert.equal(settings.saving, false)
+  }
+})
+
+test('切换单个工具时合并服务端的最新开关，不复写未编辑的参数', async () => {
+  let current = { enabled_tools: ['calculator'], temperature: 0.2 }
+  const settings = configWith({
+    async getAgentConfig() { return { config: current } },
+    async updateAgentConfig(config) { current = config; return { config } },
+  })
+  await settings.load()
+  current = { enabled_tools: ['calculator', 'ls'], temperature: 0.1 }
+  await settings.setTool('calculator', false)
+  assert.deepEqual(settings.config, { enabled_tools: ['ls'], temperature: 0.1 })
+  await settings.setTool('read_file', true)
+  assert.deepEqual(settings.config.enabled_tools, ['ls', 'read_file'])
 })

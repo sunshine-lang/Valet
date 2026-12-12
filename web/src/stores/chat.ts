@@ -20,6 +20,12 @@ interface Outgoing {
 }
 
 type StartStream = (receive: (event: StreamEvent) => void) => Promise<void>
+type Permission = Outgoing['permission']
+
+function stricter(a: Permission, b: Permission): Permission {
+  if (a === 'ask' || b === 'ask') return 'ask'
+  return a === 'full' && b === 'full' ? 'full' : 'assist'
+}
 
 export const useChatStore = defineStore('chat', () => {
   const sessionId = ref<string | null>(null)
@@ -34,7 +40,9 @@ export const useChatStore = defineStore('chat', () => {
   const loading = ref(false)
   const syncFailed = ref(false)
   let cancelling: string | null = null
-  const permissionMode = ref<'ask' | 'assist' | 'full'>('assist')
+  const sessionPermission = ref<Permission>('assist')
+  const permissionChoices = ref(new Map<string | null, Permission>())
+  const resuming = new Set<string>()
 
   // 未发送的输入只保留在本页。null 对应新对话，和已有会话分别编辑。
   const composerDrafts = ref(new Map<string | null, ComposerDraft>())
@@ -53,14 +61,38 @@ export const useChatStore = defineStore('chat', () => {
   const streams = ref(new Set<string>())
   const isStreaming = (runId: string) => streams.value.has(runId)
   let revision = 0
-  let openingEvents: StreamEvent[] | null = null
+  let openingEvents: Array<() => void> | null = null
   let poll: ReturnType<typeof setTimeout> | undefined
 
   const traces = useTraceStore()
   const sessionsStore = useSessionsStore()
 
   const busy = computed(() => activeRunId.value !== null)
+  // 上次已生效的权限、待发输入和用户刚选的下一次权限有各自的生命周期。
+  const permissionLimit = computed<Permission>(() => outgoing.value.reduce<Permission>(
+    (limit, item) => stricter(limit, item.permission),
+    busy.value ? sessionPermission.value : 'full',
+  ))
+  const permissionMode = computed<Permission>({
+    get() {
+      const mode = permissionChoices.value.get(sessionId.value)
+        ?? outgoing.value.at(-1)?.permission ?? sessionPermission.value
+      return stricter(mode, permissionLimit.value)
+    },
+    set(mode) {
+      permissionChoices.value.set(sessionId.value, stricter(mode, permissionLimit.value))
+    },
+  })
   const runsById = computed(() => Object.fromEntries(runs.value.map((r) => [r.id, r])))
+
+  function readPermission(sid: string, mode: Permission = 'assist') {
+    sessionPermission.value = mode
+    // 恢复期间切走或断线时，下一次成功加载该会话仍要核对原有选择，不能自动提权。
+    if (resuming.delete(sid)) {
+      const choice = permissionChoices.value.get(sid)
+      if (choice && stricter(choice, mode) !== choice) permissionChoices.value.delete(sid)
+    }
+  }
 
   function reset() {
     clearTimeout(poll)
@@ -80,7 +112,7 @@ export const useChatStore = defineStore('chat', () => {
     draft.value = null
     thinking.value = null
     activeRunId.value = null
-    permissionMode.value = 'assist'
+    sessionPermission.value = 'assist'
   }
 
   async function refreshOutputs(id: string) {
@@ -115,7 +147,6 @@ export const useChatStore = defineStore('chat', () => {
       messages.value = detail.messages
       runs.value = detail.runs
       pending.value = detail.pending_confirmation
-      permissionMode.value = detail.session.permission_mode || 'assist'
       detail.runs.forEach((r) => traces.upsertRun(r))
       const active = detail.runs.find(r => r.status === 'running')?.id ?? null
       if (!active && !loading.value && !outputsCurrent) void refreshOutputs(id)
@@ -123,10 +154,16 @@ export const useChatStore = defineStore('chat', () => {
       pendingInputs.value = detail.pending_inputs ?? []
       // 回执查询或发送请求断开后，会话快照本身也能证明服务端已保存。
       const local = outgoing.value[0]
+      let mode = detail.session.permission_mode ?? 'assist'
       if (local) {
         const saved = [...detail.messages, ...pendingInputs.value].find(m => m.client_message_id === local.id)
-        if (saved) release(local, saved.run_id)
+        if (saved) {
+          // 服务端先读会话再读输入，二者可能跨越本次提交。旧权限不能覆盖已确认的收紧。
+          mode = stricter(mode, local.permission)
+          release(local, saved.run_id, false)
+        }
       }
+      readPermission(id, mode)
     } catch {
       if (sessionId.value === id && token === revision) syncFailed.value = true
     } finally {
@@ -144,14 +181,19 @@ export const useChatStore = defineStore('chat', () => {
     void refreshOutputs(id)
     loading.value = true
     // 切回会话时，先装入历史，再按到达顺序合并仍在传输的事件。
-    const events: StreamEvent[] = []
+    const events: Array<() => void> = []
     openingEvents = events
     await sync(id)
     if (openingEvents !== events) return
     openingEvents = null
     loading.value = false
-    for (const event of events) handle(event)
+    for (const apply of events) apply()
     checkLater(id)
+  }
+
+  function afterHistory(apply: () => void) {
+    if (openingEvents) openingEvents.push(apply)
+    else apply()
   }
 
   function addMessage(m: Message) {
@@ -176,8 +218,10 @@ export const useChatStore = defineStore('chat', () => {
 
   function upsertRun(run: Run) {
     const i = runs.value.findIndex((r) => r.id === run.id)
-    if (i >= 0) runs.value[i] = { ...runs.value[i], ...run }
-    else runs.value.push(run)
+    const previous = runs.value[i]
+    if (previous) {
+      runs.value[i] = { ...previous, ...run, config_snapshot: run.config_snapshot ?? previous.config_snapshot }
+    } else runs.value.push(run)
     traces.upsertRun(run)
   }
 
@@ -196,7 +240,6 @@ export const useChatStore = defineStore('chat', () => {
         addMessage(e.data.user_message)
         activeRunId.value = e.data.run.id
         pending.value = null
-        inputAction.value = null
         if (e.data.user_message.seq === 1) sessionsStore.refresh()
         break
       case 'run.resumed':
@@ -238,8 +281,16 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  function release(item: Outgoing, target: string | null) {
+  function release(item: Outgoing, target: string | null, applyPermission = true) {
     if (!outbox.value.some(d => d.id === item.id)) return
+    if (applyPermission && sessionId.value === item.sid) {
+      // 收件立即放行下一条，但权限和运行事件一起排在历史快照之后。
+      const permission = item.permission
+      const followUp = !!item.target
+      afterHistory(() => {
+        sessionPermission.value = followUp ? stricter(sessionPermission.value, permission) : permission
+      })
+    }
     outbox.value = outbox.value.filter(d => d.id !== item.id)
     void sendNext(item.sid, target)
   }
@@ -260,10 +311,8 @@ export const useChatStore = defineStore('chat', () => {
           streams.value.add(streamRun)
         }
         if (event.event === 'run.finished') finished = true
-        if (sessionId.value === sid) {
-          if (openingEvents) openingEvents.push(event)
-          else handle(event)
-        } else if (event.event === 'step.started' || event.event === 'step.completed') traces.upsertStep(event.data)
+        if (sessionId.value === sid) afterHistory(() => handle(event))
+        else if (event.event === 'step.started' || event.event === 'step.completed') traces.upsertStep(event.data)
         else if (event.event === 'run.finished') traces.upsertRun(event.data)
 
         if (event.event === 'input.received') reload = !isStreaming(event.data.run_id)
@@ -358,6 +407,8 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function send(text: string, files: (File | Attachment)[] = [], skills: string[] = []) {
+    const permission = permissionMode.value
+    permissionChoices.value.delete(sessionId.value)
     if (!sessionId.value) {
       sessionId.value = crypto.randomUUID()
       creating.add(sessionId.value)
@@ -365,7 +416,7 @@ export const useChatStore = defineStore('chat', () => {
     const sid = sessionId.value
     outbox.value.push({
       id: crypto.randomUUID(), sid, text, files, skills,
-      permission: permissionMode.value, target: activeRunId.value, state: 'waiting',
+      permission, target: activeRunId.value, state: 'waiting',
     })
     return sendNext(sid)
   }
@@ -379,14 +430,32 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function dismiss(item: Outgoing) {
-    if (item.state === 'failed' || item.state === 'unknown') release(item, item.target)
+    if (item.state === 'failed' || item.state === 'unknown') release(item, item.target, false)
   }
 
   function forgetSession(sid: string) {
+    resuming.delete(sid)
+    permissionChoices.value.delete(sid)
     composerDrafts.value.delete(sid)
     creating.delete(sid)
     outbox.value = outbox.value.filter(item => item.sid !== sid)
     if (sessionId.value === sid) reset()
+  }
+
+  // 恢复时服务端取原输入与当前会话中较严格的一档。事件不含该值，单独核对，
+  // 不用读取到的历史覆盖正在流入的消息。切换会话后放弃旧请求。
+  async function checkResumedPermission(sid: string, id: string) {
+    try {
+      const { session } = await api.getSession(sid)
+      if (sessionId.value !== sid || inputAction.value !== id) return
+      readPermission(sid, session.permission_mode)
+    } catch {
+      if (sessionId.value !== sid || inputAction.value !== id) return
+      syncFailed.value = true
+      checkLater(sid)
+    } finally {
+      if (sessionId.value === sid && inputAction.value === id) inputAction.value = null
+    }
   }
 
   async function resolveInput(receipt: InputReceipt, action: 'continue' | 'discard') {
@@ -397,7 +466,15 @@ export const useChatStore = defineStore('chat', () => {
     inputAction.value = id
     try {
       if (action === 'continue') {
-        await consume(sid, emit => api.continueInput(sid, id, emit))
+        resuming.add(sid)
+        let checking: Promise<void> | undefined
+        await consume(sid, emit => api.continueInput(sid, id, event => {
+          emit(event)
+          if (event.event === 'run.started' && sessionId.value === sid && inputAction.value === id) {
+            checking = checkResumedPermission(sid, id)
+          }
+        }))
+        await checking
       } else {
         const updated = await api.discardInput(sid, id)
         if (sid === sessionId.value) handle({ event: 'input.received', data: updated })
@@ -406,7 +483,7 @@ export const useChatStore = defineStore('chat', () => {
       toast.error(error instanceof ApiError ? error.message : '操作失败，请核对待处理消息')
       await sync(sid)
     } finally {
-      if (inputAction.value === id) inputAction.value = null
+      if (sessionId.value === sid && inputAction.value === id) inputAction.value = null
     }
   }
 
@@ -452,6 +529,9 @@ export const useChatStore = defineStore('chat', () => {
     thinking,
     activeRunId,
     isStreaming,
+    permissionChoices,
+    sessionPermission,
+    permissionLimit,
     permissionMode,
     loading,
     syncFailed,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { KeyboardIcon, LoaderCircleIcon, PlugIcon, PlugZapIcon, SlidersHorizontalIcon, SunMoonIcon, WrenchIcon, XIcon } from '@lucide/vue'
+import { CircleAlertIcon, CircleCheckIcon, InfoIcon, KeyboardIcon, LoaderCircleIcon, PlugIcon, PlugZapIcon, SlidersHorizontalIcon, SunMoonIcon, WrenchIcon, XIcon } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError } from '@/lib/api'
+import { changedFields } from '@/lib/modelConfig'
 import { sections, settingsLocation, type SettingsSection } from '@/lib/settings'
 import { composing } from '@/lib/shortcuts'
 import type { AgentConfig } from '@/lib/types'
@@ -73,14 +74,20 @@ function generalFields(config: AgentConfig) {
 }
 
 const general = ref<ReturnType<typeof generalFields>>()
+const generalSnapshot = ref<ReturnType<typeof generalFields>>()
+const generalChanges = computed(() => general.value && generalSnapshot.value
+  ? changedFields(generalSnapshot.value, general.value) : {})
 const modelSnapshot = ref<AgentConfig>()
 const modelForm = ref<InstanceType<typeof ModelConfigDrawer>>()
 const loadFailed = ref(false)
 const loading = ref(false)
+const catalogFailed = ref(false)
 const currentProvider = computed(() => providers.value.find(item => item.id === config.value?.provider))
 const currentModel = computed(() =>
   currentProvider.value?.models.find(item => item.id === config.value?.model)?.label || config.value?.model,
 )
+const modelUnavailable = computed(() => catalogFailed.value || (!!modelSnapshot.value && providers.value.length > 0 &&
+  !providers.value.some(item => item.id === modelSnapshot.value?.provider)))
 
 async function load() {
   if (loading.value) return
@@ -88,7 +95,8 @@ async function load() {
   loadFailed.value = false
   try {
     const initial = await settings.load()
-    general.value ??= generalFields(initial)
+    generalSnapshot.value = generalFields(initial)
+    general.value = { ...generalSnapshot.value }
   } catch {
     loadFailed.value = true
   } finally {
@@ -96,7 +104,6 @@ async function load() {
   }
 }
 
-const catalogFailed = ref(false)
 async function loadCatalog() {
   catalogFailed.value = false
   try {
@@ -121,21 +128,33 @@ watch([() => props.section.id, general], ([id, fields]) => {
   if (id === 'model' && fields && config.value) modelSnapshot.value ??= config.value
 }, { immediate: true })
 
-async function save(changes: Partial<AgentConfig> & { api_key?: string }) {
+async function saveGeneral() {
   try {
-    const saved = await settings.save(changes)
+    const saved = await settings.save(generalChanges.value)
     if (!saved) return
-    if ('model' in changes) {
-      modelSnapshot.value = saved
-      await sessions.checkHealth()
-      if (sessions.llmConfigured) toast.success('模型配置已保存，可以开始对话')
-      else toast.message('模型选项已保存，请继续填写 API Key')
-    } else if ('system_prompt' in changes) {
-      general.value = generalFields(saved)
-      toast.success('通用设置已保存')
-    }
+    generalSnapshot.value = generalFields(saved)
+    general.value = { ...generalSnapshot.value }
+    toast.success('通用设置已保存')
   } catch (error) {
     toast.error(error instanceof ApiError ? error.message : '保存失败')
+  }
+}
+
+function modelSaved(saved: AgentConfig) {
+  modelSnapshot.value = saved
+  if (!sessions.backendOnline || !sessions.llmConfigured) {
+    toast.message('设置已保存，请检查连接状态和密钥来源')
+    return
+  }
+  toast.success('已保存模型设置，下一轮运行生效')
+  if (props.section.id === 'model' && !Object.keys(generalChanges.value).length) close()
+}
+
+async function toggleTool(name: string, enabled: boolean) {
+  try {
+    await settings.setTool(name, enabled)
+  } catch {
+    toast.error('工具设置保存失败，请重试')
   }
 }
 </script>
@@ -166,7 +185,7 @@ async function save(changes: Partial<AgentConfig> & { api_key?: string }) {
         </div>
       </aside>
 
-      <section class="settings-page" aria-labelledby="section-title">
+      <section class="settings-page" :data-page="section.id" aria-labelledby="section-title">
         <header>
           <h2 id="section-title">{{ section.title }}</h2>
           <DialogClose as-child>
@@ -179,12 +198,12 @@ async function save(changes: Partial<AgentConfig> & { api_key?: string }) {
         <div ref="content" class="settings-body @container">
           <SettingsAppearance v-if="section.id === 'appearance'" />
           <SettingsShortcuts v-else-if="section.id === 'shortcuts'" />
-          <div v-else-if="loadFailed || (section.id === 'model' && catalogFailed)" role="alert" class="flex items-center gap-3">
+          <div v-else-if="loadFailed || (section.id === 'model' && modelUnavailable)" role="alert" class="flex items-center gap-3">
             <p class="text-destructive">{{ loadFailed ? '设置加载失败' : '供应商目录加载失败' }}</p>
             <Button variant="outline" @click="loadFailed ? load() : loadCatalog()">重试</Button>
           </div>
           <p v-else-if="!general || (section.id === 'model' && !providers.length)" role="status" class="text-muted-foreground">加载中…</p>
-          <form v-if="section.id === 'general' && general" id="general-settings" @submit.prevent="save(general)">
+          <form v-if="section.id === 'general' && general" id="general-settings" @submit.prevent="saveGeneral">
             <h2 class="mb-4 text-sm font-medium">运行参数</h2>
             <fieldset :disabled="saving" class="min-w-0 divide-y rounded-xl border">
               <SettingRow control="temperature" label="采样温度" hint="使用工具时建议设为 0 到 0.3。">
@@ -209,26 +228,35 @@ async function save(changes: Partial<AgentConfig> & { api_key?: string }) {
             </fieldset>
           </form>
           <ModelConfigDrawer
-            v-if="modelSnapshot && providers.length" v-show="section.id === 'model'"
-            ref="modelForm" :config="modelSnapshot" :providers="providers" :saving="saving" @save="save"
+            v-if="modelSnapshot && providers.length && !modelUnavailable" v-show="section.id === 'model'"
+            ref="modelForm" :config="modelSnapshot" :providers="providers" :active="section.id === 'model'" @saved="modelSaved"
           />
           <ToolsView
             v-if="section.id === 'tools' && config && general"
-            :enabled="config.enabled_tools" :saving="saving" @change="tools => save({ enabled_tools: tools })"
+            :enabled="config.enabled_tools" :saving="saving" @change="toggleTool"
           />
         </div>
 
         <footer v-if="section.id === 'general' || section.id === 'model'">
+          <p
+            v-if="section.id === 'model' && modelForm" role="status" class="connection-status"
+            :data-kind="modelForm.notice?.kind"
+          >
+            <CircleCheckIcon v-if="modelForm.notice?.kind === 'success'" />
+            <CircleAlertIcon v-else-if="modelForm.notice?.kind === 'error'" />
+            <InfoIcon v-else />
+            <span>{{ modelForm.notice?.message || modelForm.hint }}</span>
+          </p>
           <Button
             v-if="section.id === 'model'" type="button" variant="outline"
-            :disabled="saving || !modelForm?.canSave || modelForm.testing" @click="modelForm?.testConnection()"
+            :disabled="!modelForm?.canSave" @click="modelForm?.testConnection()"
           >
             <LoaderCircleIcon v-if="modelForm?.testing" class="animate-spin" />
             <PlugZapIcon v-else />测试连接
           </Button>
           <Button
             type="submit" :form="`${section.id}-settings`"
-            :disabled="saving || !general || (section.id === 'model' && (!modelForm?.canSave || modelForm.testing))"
+            :disabled="saving || !general || (section.id === 'model' ? !modelForm?.canSave : !Object.keys(generalChanges).length)"
           >
             <LoaderCircleIcon v-if="saving" class="animate-spin" />保存
           </Button>
@@ -368,6 +396,27 @@ async function save(changes: Partial<AgentConfig> & { api_key?: string }) {
 }
 
 .settings-page > footer button { font-size: 13px; border-radius: 9px; }
+.settings-page[data-page="model"] .settings-body { padding-top: 5px; }
+.connection-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-height: 4.5em;
+  overflow-y: auto;
+  margin-right: auto;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
+}
+.connection-status svg { width: 15px; height: 15px; flex: none; }
+.connection-status[data-kind="success"] { color: var(--workspace-success); }
+.connection-status[data-kind="error"] { color: var(--destructive); }
+@media (max-width: 500px) {
+  .settings-page > footer { flex-wrap: wrap; }
+  .connection-status { width: 100%; }
+}
 
 @media (max-width: 760px) {
   .settings-dialog, .settings-dialog.compact { --inset: 19px; --nav-width: 130px; }
@@ -380,7 +429,7 @@ async function save(changes: Partial<AgentConfig> & { api_key?: string }) {
     --inset: 14px;
     width: calc(100% - 16px);
     max-height: calc(100dvh - 16px);
-    height: 630px;
+    height: 720px;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
   }

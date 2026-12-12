@@ -1,7 +1,10 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { api } from '@/lib/api'
+import { api, ApiError } from '@/lib/api'
 import type { AgentConfig, ProviderInfo } from '@/lib/types'
+
+type ConfigChanges = Partial<AgentConfig> & { api_key?: string }
+type ConfigPatch = ConfigChanges | ((latest: AgentConfig) => ConfigChanges)
 
 // 设置弹窗和常驻的输入框共用已生效的配置。表单草稿（尤其是临时密钥）只在弹窗内保存。
 export const useAgentConfigStore = defineStore('agentConfig', () => {
@@ -34,12 +37,20 @@ export const useAgentConfigStore = defineStore('agentConfig', () => {
     return catalog
   }
 
-  function save(changes: Partial<AgentConfig> & { api_key?: string }) {
+  function save(changes: ConfigPatch, expectedConnection?: AgentConfig) {
     if (writing) return
     saving.value = true
     // PUT 是全量替换，先读取最新配置，再合入当前操作的字段。
     writing = api.getAgentConfig()
-      .then(latest => api.updateAgentConfig({ ...latest.config, ...changes }))
+      .then(({ config: latest }) => {
+        // 不能把为旧连接输入的密钥或模型选择合入另一条连接。
+        if (expectedConnection && (expectedConnection.provider !== latest.provider ||
+            expectedConnection.api_base !== latest.api_base || expectedConnection.model !== latest.model)) {
+          throw new ApiError(409, '连接已在其他页面更改，请重新打开模型服务后确认')
+        }
+        const patch = typeof changes === 'function' ? changes(latest) : changes
+        return api.updateAgentConfig({ ...latest, ...patch })
+      })
       .then(result => {
         reading = undefined
         config.value = result.config
@@ -52,5 +63,14 @@ export const useAgentConfigStore = defineStore('agentConfig', () => {
     return writing
   }
 
-  return { config, providers, saving, load, loadProviders, save }
+  function setTool(name: string, enabled: boolean) {
+    return save(latest => {
+      const tools = new Set(latest.enabled_tools)
+      if (enabled) tools.add(name)
+      else tools.delete(name)
+      return { enabled_tools: [...tools] }
+    })
+  }
+
+  return { config, providers, saving, load, loadProviders, save, setTool }
 })
