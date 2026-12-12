@@ -588,7 +588,11 @@ onMounted(load)
           >
             查看对话
           </button>
-          <Switch :checked="task.enabled" @update:checked="toggleTask(task, $event)" />
+          <Switch
+            :aria-label="`启用定时任务：${task.name}`"
+            :model-value="task.enabled"
+            @update:model-value="toggleTask(task, $event === true)"
+          />
           <button type="button" class="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" title="删除" @click="removeTask(task)">
             <Trash2Icon class="size-4" />
           </button>
