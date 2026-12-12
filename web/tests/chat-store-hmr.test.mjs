@@ -69,6 +69,7 @@ for (const switchAway of [false, true]) {
   test(switchAway ? '切走后保留原会话追踪，后续消息不进入新会话' : '当前会话的每个步骤和运行事件只记录一次', async () => {
     setActivePinia(createPinia())
     const recorded = []
+    const fileRequests = []
     const run = { id: 'r1', session_id: 'first', status: 'running' }
     const step = { id: 's1', run_id: run.id, status: 'running' }
     const chat = loadStore(source, undefined, {
@@ -78,6 +79,10 @@ for (const switchAway of [false, true]) {
         upsertStep: (s) => recorded.push([s.id, s.status]),
       }),
       api: {
+        async listFiles(id) {
+          fileRequests.push(id)
+          return { files: [{ zone: 'outputs', name: id + '.txt' }] }
+        },
         async createSession() { return { id: 'first' } },
         async getSession(id) {
           return { session: { id }, messages: [{ id: 'other' }], runs: [], pending_confirmation: null }
@@ -96,8 +101,42 @@ for (const switchAway of [false, true]) {
     await chat.send('你好')
     assert.deepEqual(recorded, [['r1', 'running'], ['s1', 'running'], ['s1', 'ok'], ['r1', 'completed']])
     assert.equal(chat.sessionId, switchAway ? 'second' : 'first')
+    assert.deepEqual(fileRequests, [chat.sessionId])
+    assert.equal(chat.outputs[0].name, chat.sessionId + '.txt')
     assert.deepEqual(chat.messages.map((m) => m.id), switchAway ? ['other'] : ['user', 'reply'])
     assert.deepEqual(chat.runs.map((r) => r.status), switchAway ? [] : ['completed'])
     assert.equal(chat.busy, false)
   })
 }
+
+test('打开已有会话即加载交付物，切换后忽略迟到的文件列表', async () => {
+  setActivePinia(createPinia())
+  const calls = []
+  let finishOld
+  const chat = loadStore(source, undefined, {
+    api: {
+      async getSession(id) {
+        return { session: { id }, messages: [], runs: [], pending_confirmation: null }
+      },
+      listFiles(id) {
+        calls.push(id)
+        if (id === 'old') return new Promise(resolve => { finishOld = resolve })
+        return Promise.resolve({ files: [
+          { zone: 'uploads', name: 'input.txt' },
+          { zone: 'outputs', name: id + '.txt' },
+        ] })
+      },
+    },
+  })()
+  await chat.open('first')
+  assert.deepEqual(chat.outputs.map(f => f.name), ['first.txt'])
+  const pending = chat.open('old')
+  assert.deepEqual(chat.outputs, [])
+  await chat.open('second')
+  finishOld({ files: [{ zone: 'outputs', name: 'old.txt' }] })
+  await pending
+  assert.deepEqual(chat.outputs.map(f => f.name), ['second.txt'])
+  assert.deepEqual(calls, ['first', 'old', 'second'])
+  chat.reset()
+  assert.deepEqual(chat.outputs, [])
+})

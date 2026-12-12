@@ -25,7 +25,7 @@ import TraceDrawer from '@/components/TraceDrawer.vue'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { formatCost, formatTokens, STOP_REASON_LABELS } from '@/lib/format'
-import type { AgentConfig, Message, ProviderInfo, Run, ToolInfo, WorkspaceFile } from '@/lib/types'
+import type { AgentConfig, Message, ProviderInfo, Run, ToolInfo } from '@/lib/types'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
 
@@ -47,7 +47,6 @@ const models = computed(() => {
 const input = ref('')
 const previewPrompt = ref('')
 const composer = ref<{ focus: () => void }>()
-const workspaceFiles = ref<WorkspaceFile[]>([])
 const traceOpen = ref(false)
 const traceRunId = ref<string | null>(null)
 const scroller = ref<HTMLElement>()
@@ -232,21 +231,6 @@ function openTrace(runId: string | null) {
   traceOpen.value = true
 }
 
-const outputs = computed(() => workspaceFiles.value.filter((file) => file.zone === 'outputs'))
-
-async function refreshFiles() {
-  const id = sessionId.value ?? chat.sessionId
-  if (!id) {
-    workspaceFiles.value = []
-    return
-  }
-  try {
-    workspaceFiles.value = (await api.listFiles(id)).files
-  } catch {
-    workspaceFiles.value = []
-  }
-}
-
 function skillTitle(name: string) {
   return catalogSkills.value.find((skill) => skill.name === name)?.title ?? name
 }
@@ -263,7 +247,6 @@ async function submit(text: string, files: File[] = [], skills: string[] = []) {
     sessions.refresh()
   }
   await chat.send(text, files, skills)
-  await refreshFiles()
 }
 
 function previewProbe(prompt: string) {
@@ -281,15 +264,6 @@ function useProbe(prompt: string) {
   nextTick(() => composer.value?.focus())
 }
 
-watch(sessionId, () => {
-  refreshFiles()
-})
-watch(
-  () => chat.busy,
-  (busy) => {
-    if (!busy) refreshFiles()
-  },
-)
 watch(
   () => [chat.messages.length, chat.draft?.text.length, chat.thinking?.text.length, chat.pending?.tool_call_id],
   async () => {
@@ -498,9 +472,9 @@ watch(
 
     <div class="mx-auto w-full max-w-[40em] px-6 pb-5">
       <ModelSetupNotice v-if="sessions.llmConfigured === false" class="mb-4" />
-      <div v-if="outputs.length" class="mb-2 flex flex-wrap gap-2">
+      <div v-if="chat.sessionId === sessionId && chat.outputs.length" class="mb-2 flex flex-wrap gap-2">
         <a
-          v-for="file in outputs"
+          v-for="file in chat.outputs"
           :key="file.path"
           :href="`/api/sessions/${sessionId}/files/content?path=${encodeURIComponent(file.path)}`"
           class="inline-flex max-w-full items-center rounded-lg bg-muted px-2.5 py-1 text-xs"

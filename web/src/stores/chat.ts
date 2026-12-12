@@ -2,13 +2,15 @@ import { acceptHMRUpdate, defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { api, ApiError } from '@/lib/api'
-import type { Message, MessageFeedback, PendingConfirmation, Run, StreamEvent } from '@/lib/types'
+import type { Message, MessageFeedback, PendingConfirmation, Run, StreamEvent, WorkspaceFile } from '@/lib/types'
 import { useSessionsStore } from './sessions'
 import { useTraceStore } from './traces'
 
 export const useChatStore = defineStore('chat', () => {
   const sessionId = ref<string | null>(null)
   const messages = ref<Message[]>([])
+  const outputs = ref<WorkspaceFile[]>([])
+  let fileRequest = 0
   const runs = ref<Run[]>([])
   const pending = ref<PendingConfirmation | null>(null)
   const draft = ref<{ runId: string; text: string } | null>(null)
@@ -26,6 +28,8 @@ export const useChatStore = defineStore('chat', () => {
   function reset() {
     sessionId.value = null
     messages.value = []
+    outputs.value = []
+    fileRequest++
     runs.value = []
     pending.value = null
     draft.value = null
@@ -34,10 +38,23 @@ export const useChatStore = defineStore('chat', () => {
     permissionMode.value = 'assist'
   }
 
+  async function refreshOutputs(id: string) {
+    const request = ++fileRequest
+    try {
+      const { files } = await api.listFiles(id)
+      if (request === fileRequest && sessionId.value === id) {
+        outputs.value = files.filter(file => file.zone === 'outputs')
+      }
+    } catch {
+      // 文件列表暂时不可用时保留当前会话已显示的下载链接。
+    }
+  }
+
   async function open(id: string) {
     if (sessionId.value === id && !loading.value) return
     reset()
     sessionId.value = id
+    void refreshOutputs(id)
     loading.value = true
     try {
       const detail = await api.getSession(id)
@@ -105,6 +122,7 @@ export const useChatStore = defineStore('chat', () => {
         break
       case 'run.finished':
         upsertRun(e.data)
+        void refreshOutputs(e.data.session_id)
         activeRunId.value = null
         draft.value = null
         break
@@ -194,6 +212,7 @@ export const useChatStore = defineStore('chat', () => {
   return {
     sessionId,
     messages,
+    outputs,
     runs,
     runsById,
     pending,
