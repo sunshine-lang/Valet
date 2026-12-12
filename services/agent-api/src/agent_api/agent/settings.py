@@ -2,8 +2,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from agent_api.config import get_settings
-from agent_api.llm.providers import find_model
+from agent_api.config import Settings, get_settings
+from agent_api.llm.providers import effective_api_base, find_model, normalize_api_base
 from agent_api.tools import default_registry
 
 
@@ -18,19 +18,13 @@ def default_system_prompt(name: str) -> str:
 - 若开启思考，思考过程也使用简体中文。"""
 
 
-def normalize_api_base(value: str) -> str:
-    """兼容两种写法：.../v1 或 .../v1/chat/completions。"""
-    text = value.strip().rstrip("/")
-    suffix = "/chat/completions"
-    if text.endswith(suffix):
-        text = text[: -len(suffix)].rstrip("/")
-    return text
+ThinkingEffort = Literal["off", "low", "medium", "high", "max"]
 
 
 class AgentSettings(BaseModel):
     provider: str = "dashscope"
     api_base: str = Field("", max_length=500)
-    api_key: str = Field("", max_length=500)
+    api_key: str = Field("", max_length=500, repr=False)
     model: str = Field(
         default_factory=lambda: get_settings().dashscope_model,
         min_length=1,
@@ -40,7 +34,7 @@ class AgentSettings(BaseModel):
     tool_calling: bool = True
     image_input: bool = False
     thinking: bool = True
-    thinking_effort: Literal["off", "low", "medium", "high", "max"] = "high"
+    thinking_effort: ThinkingEffort = "high"
 
     @model_validator(mode="before")
     @classmethod
@@ -102,6 +96,14 @@ class AgentSettings(BaseModel):
     @classmethod
     def strip_api_key(cls, value: str) -> str:
         return value.strip()
+
+    def key_for(self, provider: str, base: str, env: Settings) -> str:
+        """保存、连接测试和恢复运行都必须同时匹配供应商和目标地址。"""
+        if base and provider == self.provider and base == effective_api_base(
+            self.provider, self.api_base, env
+        ):
+            return self.api_key
+        return ""
 
     def public_dict(self) -> dict[str, Any]:
         data = self.model_dump()

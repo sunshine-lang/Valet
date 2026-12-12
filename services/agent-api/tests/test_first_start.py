@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import httpx
 import pytest
-from conftest import FakeLLM, finished_run, new_session, send, text
+from conftest import FakeLLM, call, finished_run, new_session, send, text
 from sqlalchemy import func, select
 
 from agent_api.agent.settings import AgentSettings
@@ -118,6 +118,23 @@ async def test_missing_configuration_starts_and_explains_setup(first_start):
     assert next(row for row in providers if row["id"] == "dashscope")["env_key_set"] is False
 
 
+async def test_legacy_blank_custom_connection_allows_non_model_changes(first_start):
+    client, app, _, _ = first_start
+    async with app.state.db.sessionmaker() as session:
+        session.add(AgentConfig(id=1, data={"provider": "custom", "api_base": ""}))
+        await session.commit()
+    config = (await client.get("/api/agent-config")).json()["config"]
+    saved = await client.put(
+        "/api/agent-config", json={**config, "enabled_tools": ["calculator"], "max_steps": 4}
+    )
+    assert saved.status_code == 200
+    assert saved.json()["config"]["enabled_tools"] == ["calculator"]
+    assert saved.json()["config"]["max_steps"] == 4
+    assert not (await client.get("/api/health")).json()["llm_configured"]
+    invalid = await client.put("/api/agent-config", json={**config, "api_key": "no-address"})
+    assert invalid.status_code == 422
+
+
 async def test_missing_key_blocks_runs_and_schedules_without_model_calls(first_start):
     client, app, llm, _ = first_start
     session_id = await new_session(client)
@@ -171,6 +188,76 @@ async def test_environment_model_key_and_region_are_used(first_start):
     assert llm.requests[0].model == env.dashscope_model
 
 
+async def test_saved_key_stays_with_original_region_when_environment_changes(first_start):
+    client, _, llm, env = first_start
+    env.dashscope_api_key = "regional-key"
+    env.dashscope_base_url = "https://region-one.invalid/v1/chat/completions/"
+    config = (await client.get("/api/agent-config")).json()["config"]
+    assert not config["api_base"]
+    result = await client.put("/api/agent-config", json={**config, "api_key": "saved-key"})
+    assert result.json()["config"]["api_base"] == "https://region-one.invalid/v1"
+    env.dashscope_base_url = "https://region-two.invalid/v1"
+    sid = await new_session(client)
+    first = finished_run(await send(client, sid, "检查已存凭证"))
+    assert llm.requests[0].api_key == "saved-key"
+    assert llm.requests[0].base_url == "https://region-one.invalid/v1"
+    assert first["config_snapshot"]["api_base"] == llm.requests[0].base_url
+    changed = await client.put("/api/agent-config", json=config)
+    assert not changed.json()["config"]["api_key_set"]
+    await send(client, sid, "切换至新区域")
+    assert llm.requests[1].api_key == "regional-key"
+    assert llm.requests[1].base_url == env.dashscope_base_url
+
+
+async def test_inflight_run_keeps_connection_and_tools_until_next_run(first_start, monkeypatch):
+    client, _, llm, env = first_start
+    env.dashscope_api_key = "original-key"
+    sid = await new_session(client)
+    started, resume = asyncio.Event(), asyncio.Event()
+    stream = llm.stream
+
+    async def delayed(request):
+        started.set()
+        await resume.wait()
+        async for chunk in stream(request):
+            yield chunk
+
+    monkeypatch.setattr(llm, "stream", delayed)
+    llm.script(call("calculator", {"expression": "1+1"}), text("2"), text("新一轮"))
+    task = asyncio.create_task(send(client, sid, "计算 1+1"))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        current = (await client.get("/api/agent-config")).json()["config"]
+        result = await client.put("/api/agent-config", json={
+            **current, "provider": "custom", "model": "team-model",
+            "api_key": "new-key", "api_base": "https://team.invalid/v1",
+            "thinking_effort": "off", "image_input": True, "enabled_tools": [],
+        })
+        assert result.status_code == 200
+    finally:
+        resume.set()
+    first = finished_run(await task)
+    second = finished_run(await send(client, sid, "再问一次"))
+    assert first["status"] == second["status"] == "completed"
+    original, continuation, latest = llm.requests
+    for request in (original, continuation):
+        assert request.model == env.dashscope_model
+        assert request.base_url == env.dashscope_base_url
+        assert request.api_key == "original-key"
+        assert request.thinking_effort == "high"
+        assert any(tool["function"]["name"] == "calculator" for tool in request.tools)
+    assert latest.model == "team-model"
+    assert latest.api_key == "new-key"
+    assert latest.base_url == "https://team.invalid/v1"
+    assert latest.thinking_effort == "off"
+    assert latest.tools == []
+    assert second["config_snapshot"]["image_input"] is True
+    detail = await client.get(f"/api/runs/{first['id']}")
+    assert detail.json()["run"]["config_snapshot"] == first["config_snapshot"]
+    assert first["config_snapshot"]["image_input"] is False
+    assert "original-key" not in detail.text and "new-key" not in detail.text
+
+
 @pytest.mark.parametrize(
     "target",
     [
@@ -215,6 +302,25 @@ async def test_unconfigured_due_task_waits_until_credentials_are_saved(first_sta
     await asyncio.gather(*app.state.runs._tasks.values())
     async with app.state.db.sessionmaker() as session:
         assert await session.scalar(select(func.count(Run.id))) == 1
+
+
+async def test_unavailable_mcp_setting_survives_other_edits(first_start):
+    client, app, _, _ = first_start
+    missing = "mcp__fixture__echo"
+    config = AgentSettings(enabled_tools=["calculator", missing])
+    async with app.state.db.sessionmaker() as session:
+        session.add(AgentConfig(id=1, data=config.model_dump()))
+        await session.commit()
+    visible = (await client.get("/api/agent-config")).json()["config"]
+    assert visible["enabled_tools"] == ["calculator"]
+    response = await client.put("/api/agent-config", json={**visible, "temperature": 0.17})
+    assert response.json()["config"]["enabled_tools"] == ["calculator"]
+    async with app.state.db.sessionmaker() as session:
+        stored = (await session.get(AgentConfig, 1)).data
+        assert stored["enabled_tools"] == ["calculator", missing]
+        assert stored["temperature"] == 0.17
+    bad = await client.put("/api/agent-config", json={"enabled_tools": ["mcp__other__read"]})
+    assert bad.status_code == 422
 
 
 async def test_retired_simulated_tools_are_removed_from_legacy_config(first_start):

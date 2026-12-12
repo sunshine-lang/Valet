@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -83,6 +85,21 @@ def create_app(
                 yield
 
     app = FastAPI(title=settings.agent_name, version="0.1.0", lifespan=lifespan)
+
+    @app.exception_handler(RequestValidationError)
+    async def request_validation_error(request: Request, error: RequestValidationError):
+        # 默认 422 的 input 可能包含 API Key，甚至是整个提交的表单。
+        if request.scope["route"].path in ("/api/agent-config", "/api/model-config/test"):
+            field = error.errors()[0]["loc"][-1]
+            detail = {
+                "api_key": "请检查 API Key 的格式和长度（最多 500 个字符）",
+                "api_base": "请检查接口地址的格式和长度（最多 500 个字符）",
+                "provider": "请选择有效的供应商",
+                "model": "请填写模型 ID（最多 128 个字符）",
+                "thinking_effort": "请选择有效的思考强度",
+            }.get(field, "配置参数无效，请检查输入内容")
+            return JSONResponse(status_code=422, content={"detail": detail})
+        return await request_validation_exception_handler(request, error)
 
     @app.exception_handler(ModelConfigurationError)
     async def model_not_configured(request: Request, error: ModelConfigurationError):

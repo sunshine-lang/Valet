@@ -6,13 +6,14 @@
 
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from agent_api.config import Settings, get_settings
 
 MODEL_SETUP_MESSAGE = (
-    "尚未配置模型。请在项目根目录创建或编辑 .env（首次可复制 .env.example），"
-    "填写 DASHSCOPE_API_KEY；"
-    "也可以前往「设置 → 模型」填写 API Key 和模型。修改 .env 后需要重启后端。"
+    "请前往「设置 → 模型服务」确认接口地址、API Key 和模型。"
+    "默认地址也可使用 .env 中对应供应商的密钥，例如百炼的 DASHSCOPE_API_KEY。"
+    "修改 .env 后需要重启后端。"
 )
 
 
@@ -371,17 +372,42 @@ def reasoning_params(
     return {}
 
 
+def normalize_api_base(value: str) -> str:
+    """兼容 .../v1 和 .../v1/chat/completions。无效的非空输入不能退回默认地址。"""
+    raw = value.strip()
+    return raw.rstrip("/").removesuffix("/chat/completions").rstrip("/") or raw
+
+
+def effective_api_base(provider: str, api_base: str, settings: Settings) -> str:
+    """保留路径和端口作为凭证边界。无效地址不进入模型客户端或运行快照。"""
+    spec = get_provider(provider)
+    env_base = settings.dashscope_base_url if provider in ("dashscope", "") else ""
+    base = normalize_api_base(api_base.strip() or env_base or (spec.base_url if spec else ""))
+    if len(base) > 500 or any(ch in "\\?#" or ch.isspace() or not ch.isprintable() for ch in base):
+        return ""
+    try:
+        url = urlsplit(base)
+        if url.scheme not in ("http", "https") or not url.hostname or url.username is not None:
+            return ""
+        if url.port == 0 or url.netloc.endswith(":"):
+            return ""
+    except ValueError:
+        return ""
+    return base
+
+
 def resolve_credentials(
     *, provider: str, api_base: str, api_key: str, settings: Settings | None = None
 ) -> tuple[str, str]:
-    """页面配置优先，其次使用对应供应商的环境配置，最后使用目录默认地址。"""
+    """环境密钥只允许发往该供应商的有效默认地址（包括显式配置的区域）。"""
     env = settings or get_settings()
+    base = effective_api_base(provider, api_base, env)
+    if not base:
+        return "", ""
     spec = get_provider(provider)
-    env_base = env.dashscope_base_url if provider in ("dashscope", "") else ""
-    base = api_base or env_base or (spec.base_url if spec else "")
-    key = api_key
-    if not key and spec and spec.env_attr:
-        key = getattr(env, spec.env_attr, "") or ""
+    key = api_key.strip()
+    if not key and spec and spec.env_attr and base == effective_api_base(provider, "", env):
+        key = getattr(env, spec.env_attr, "").strip()
     return key, base
 
 
@@ -400,17 +426,15 @@ def provider_payload(settings: Settings | None = None) -> list[dict[str, Any]]:
     env = settings or get_settings()
     rows: list[dict[str, Any]] = []
     for spec in PROVIDERS:
-        env_set = bool(spec.env_attr and getattr(env, spec.env_attr, ""))
+        key, base = resolve_credentials(provider=spec.id, api_base="", api_key="", settings=env)
         rows.append(
             {
                 "id": spec.id,
                 "name": spec.name,
                 "docs_url": spec.docs_url,
-                "base_url": resolve_credentials(
-                    provider=spec.id, api_base="", api_key="", settings=env
-                )[1],
+                "base_url": base,
                 "env_key": spec.env_key,
-                "env_key_set": env_set,
+                "env_key_set": bool(key),
                 "models": [
                     {
                         "id": model.id,

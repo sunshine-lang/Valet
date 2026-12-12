@@ -104,7 +104,8 @@ class RunManager:
 
     async def configured_settings(self) -> AgentSettings:
         settings = await load_agent_settings(self.db, self.environment)
-        require_credentials(
+        # 快照固定本轮实际地址，避免恢复时跟随新的环境默认地址。
+        _, settings.api_base = require_credentials(
             provider=settings.provider,
             api_base=settings.api_base,
             api_key=settings.api_key,
