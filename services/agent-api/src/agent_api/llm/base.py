@@ -50,10 +50,6 @@ class LLMResult:
 
 
 class LLMClient(Protocol):
-    provider: str
-    # 测试客户端不产生真实费用，追踪里的费用记为 0
-    priced: bool
-
     def stream(self, request: LLMRequest) -> AsyncIterator[TextDelta | ThinkingDelta | LLMResult]:
         """流式产出思考增量和文本增量，最后产出且仅产出一个 LLMResult。"""
         ...

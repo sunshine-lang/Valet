@@ -260,7 +260,7 @@ async function testConnection() {
               <SelectItem v-for="item in providers" :key="item.id" :value="item.id">{{ item.name }}</SelectItem>
             </SelectContent>
           </Select>
-          <p class="text-xs text-muted-foreground">当前项目已验证阿里云百炼的 12 个模型。填写 API Key 后可先测试连接，再保存配置。</p>
+          <p class="text-xs text-muted-foreground">填写 API Key 并选择模型后，可先测试连接，再保存配置。</p>
         </div>
 
         <div class="space-y-1.5">

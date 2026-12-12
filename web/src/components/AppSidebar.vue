@@ -5,7 +5,6 @@ import {
   ChevronDownIcon,
   ChevronsUpDownIcon,
   CircleHelpIcon,
-  LibraryIcon,
   MessageSquareIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
@@ -21,8 +20,6 @@ import { formatCost, formatTokens } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
-
-const DAILY_BUDGET_CNY = 1
 
 const route = useRoute()
 const router = useRouter()
@@ -44,8 +41,6 @@ function toggleSidebar() {
   }
 }
 
-const budgetLabel = computed(() => `${Math.round(budgetPct.value)}%`)
-
 function toggleAccount() {
   accountOpen.value = !accountOpen.value
   if (!accountOpen.value) usageOpen.value = false
@@ -61,10 +56,6 @@ function showHelp() {
   accountOpen.value = false
   toast.message('在「设置」里填写接口地址、API Key 和模型名称。')
 }
-
-const budgetPct = computed(() =>
-  Math.min(100, ((sessions.usage?.cost_cny ?? 0) / DAILY_BUDGET_CNY) * 100),
-)
 
 function askRemove(id: string) {
   pendingDelete.value = pendingDelete.value === id ? null : id
@@ -85,7 +76,6 @@ async function removeSession(id: string) {
 
 const places = [
   { to: '/skills', label: '技能', icon: BlocksIcon },
-  { to: '/knowledge', label: '知识库', icon: LibraryIcon },
   { to: '/schedules', label: '定时任务', icon: CalendarClockIcon },
 ]
 
@@ -207,23 +197,17 @@ const itemClass = (active: boolean) =>
         >
           <MessageSquareIcon class="size-4 text-muted-foreground" />
           <span class="flex-1">使用情况</span>
-          <span class="tabular-nums text-muted-foreground">{{ budgetLabel }}</span>
           <ChevronDownIcon :class="cn('size-3.5 text-muted-foreground transition-transform', usageOpen && 'rotate-180')" />
         </button>
         <div v-if="usageOpen" class="space-y-2 border-t px-3 py-2.5 text-[12px] text-muted-foreground">
-          <div class="h-1.5 overflow-hidden rounded-full bg-muted">
-            <div class="h-full rounded-full bg-foreground" :style="{ width: `${budgetPct}%` }" />
-          </div>
-          <div class="flex justify-between tabular-nums">
-            <span>{{ sessions.usage?.runs ?? 0 }} 次运行</span>
-            <span>{{ formatCost(sessions.usage?.cost_cny ?? 0) }}</span>
-          </div>
-          <div class="flex justify-between tabular-nums">
-            <span>
-              {{ formatTokens((sessions.usage?.input_tokens ?? 0) + (sessions.usage?.output_tokens ?? 0)) }} tokens
-            </span>
-            <span>估算上限 ¥{{ DAILY_BUDGET_CNY }}</span>
-          </div>
+          <template v-if="sessions.usage">
+            <div class="flex justify-between tabular-nums">
+              <span>今日运行 {{ sessions.usage.runs }} 次</span>
+              <span>{{ formatTokens(sessions.usage.input_tokens + sessions.usage.output_tokens) }} tokens</span>
+            </div>
+            <p class="tabular-nums">预估费用 {{ formatCost(sessions.usage.cost_cny) }}</p>
+          </template>
+          <p v-else>暂无用量数据</p>
           <RouterLink to="/settings/runs" class="inline-block font-medium text-foreground hover:underline" @click="accountOpen = false">
             查看运行记录
           </RouterLink>

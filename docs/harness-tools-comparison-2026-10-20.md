@@ -8,7 +8,7 @@
 
 ## 一、Valet 当前正式工具：10 个
 
-[注册入口](../services/agent-api/src/agent_api/tools/__init__.py) 第 8–9 行合并四组工具；[默认配置](../services/agent-api/src/agent_api/agent/settings.py) 第 133–137 行默认启用这 10 个。执行时还受 Agent 工具开关、模型 tool-calling 能力、参数校验和权限规则影响。
+[注册入口](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/services/agent-api/src/agent_api/tools/__init__.py) 第 8–9 行合并四组工具；[默认配置](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/services/agent-api/src/agent_api/agent/settings.py) 第 133–137 行默认启用这 10 个。执行时还受 Agent 工具开关、模型 tool-calling 能力、参数校验和权限规则影响。
 
 | 分组 | 工具 | 已实现能力与边界 |
 | --- | --- | --- |
@@ -23,16 +23,16 @@
 | 技能 | `read_skill` | 按名称读取可用技能正文，校验安装范围。 |
 | 技能 | `create_skill` | 在用户技能目录创建或更新 SKILL.md，不能改内置技能；不运行技能脚本。 |
 
-实现来源：[基础工具](../services/agent-api/src/agent_api/tools/probes.py)、[联网工具](../services/agent-api/src/agent_api/tools/live.py)、[文件工具](../services/agent-api/src/agent_api/tools/files.py)、[技能工具](../services/agent-api/src/agent_api/tools/skills.py)、[实际文件读写](../services/agent-api/src/agent_api/workspace.py)。
+实现来源：[基础工具](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/services/agent-api/src/agent_api/tools/probes.py)、[联网工具](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/services/agent-api/src/agent_api/tools/live.py)、[文件工具](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/services/agent-api/src/agent_api/tools/files.py)、[技能工具](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/services/agent-api/src/agent_api/tools/skills.py)、[实际文件读写](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/services/agent-api/src/agent_api/workspace.py)。
 
 ### 容易与工具混淆的已有能力
 
-- **附件处理**：上传 PDF/DOCX 时抽取正文，抽出的正文最多保留 20,000 字符；没有 PDF 页面渲染、扫描件 OCR、原生 Office/PDF 导出。图片附件可以在模型支持并启用 image_input 时直接发给模型，但没有供模型自主调用的本地图片查看工具。见 [uploads.py](../services/agent-api/src/agent_api/uploads.py) 第 79–96、117–179、195–246 行。
-- **内置技能**：read-uploads、write-output、pdf、docx、pptx、skill-creator 共 6 个。这些是说明与工作流，复用已有工具；[PPT 技能](../skills/builtin/pptx/SKILL.md) 明确只能整理 Markdown 大纲，[Word 技能](../skills/builtin/docx/SKILL.md) 产出文本而非二进制 DOCX，[技能创建说明](../skills/builtin/skill-creator/SKILL.md) 明确不会执行 scripts。
-- **定时任务**：已有后端 REST API 和进程内调度器，但没有注册 schedule 类 LLM 工具；模型不能通过当前这 10 个工具直接创建或修改日程。见 [api.py](../services/agent-api/src/agent_api/api.py) 第 768–801 行和 [schedules.py](../services/agent-api/src/agent_api/schedules.py)。
+- **附件处理**：上传 PDF/DOCX 时抽取正文，抽出的正文最多保留 20,000 字符；没有 PDF 页面渲染、扫描件 OCR、原生 Office/PDF 导出。图片附件可以在模型支持并启用 image_input 时直接发给模型，但没有供模型自主调用的本地图片查看工具。见 [uploads.py](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/services/agent-api/src/agent_api/uploads.py) 第 79–96、117–179、195–246 行。
+- **内置技能**：read-uploads、write-output、pdf、docx、pptx、skill-creator 共 6 个。这些是说明与工作流，复用已有工具；[PPT 技能](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/skills/builtin/pptx/SKILL.md) 明确只能整理 Markdown 大纲，[Word 技能](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/skills/builtin/docx/SKILL.md) 产出文本而非二进制 DOCX，[技能创建说明](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/skills/builtin/skill-creator/SKILL.md) 明确不会执行 scripts。
+- **定时任务**：已有后端 REST API 和进程内调度器，但没有注册 schedule 类 LLM 工具；模型不能通过当前这 10 个工具直接创建或修改日程。见 [api.py](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/services/agent-api/src/agent_api/api.py) 第 768–801 行和 [schedules.py](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/services/agent-api/src/agent_api/schedules.py)。
 - **确认、取消、追踪、上下文裁剪**：属于运行时能力，不增加正式工具数量。
-- **测试探针**：slow_task、flaky_task、send_notification 只存在于 [tests/probe_tools.py](../services/agent-api/tests/probe_tools.py)，不在正式注册表中。
-- **售后业务工具**：design.md 中的 search_knowledge、订单、售后提议等是业务规划，不是当前实现。
+- **测试探针**：slow_task、flaky_task、send_notification 只存在于 [tests/probe_tools.py](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/services/agent-api/tests/probe_tools.py)，不在正式注册表中。
+- [电商客服方案](archive/ecommerce-agent-design-2026-10.md)中提及的 `search_knowledge`、订单和售后提议等工具属于早期设想。该方案现已归档。
 
 当前代码未提供 shell/exec、进程管理、grep/glob、web_fetch、浏览器、MCP 客户端、ask_user、plan/todo、子代理、会话搜索或长期记忆工具。此结论来自完整注册表核查，不代表这些能力不能随后通过适配层接入。
 
@@ -134,9 +134,9 @@ TerminalTool 有持久会话与继续读取/输入语义，FileEditorTool 有行
 
 ### 工具扩展需要同步处理的运行时部分
 
-1. **执行边界**：当前权限分类预留了 `command` 类别，但没有真正的命令执行后端或 OS/容器沙箱。增加 shell 前，应落实统一真实路径/只读策略和隔离执行、环境变量注入、子进程清理。原有路径与技能安装的已知保护缺口见 [README 迭代计划](../README.md) 第 225–235 行；本次未修复。
-2. **事件与取消**：当前 [loop.py](../services/agent-api/src/agent_api/agent/loop.py) 第 568–589 行先 await gather 执行工具，再记录 tool_call 的开始步骤。应改为执行前发开始、执行中发进度、结束/失败/超时/取消均闭合事件；否则命令执行耗时和活动状态不能可信显示。
-3. **返回值与附件**：当前 [loop.py](../services/agent-api/src/agent_api/agent/loop.py) 第 706–711 行把全部工具返回值 JSON 化为文本。要支持图片、浏览器截图与大体积输出，需要内容块或 artifact 引用；同时控制输出预算，避免把图片 base64 或整份文件塞进普通追踪文本。
+1. **执行边界**：当前权限分类预留了 `command` 类别，但没有真正的命令执行后端或 OS/容器沙箱。增加 shell 前，应落实统一真实路径/只读策略和隔离执行、环境变量注入、子进程清理。原有路径与技能安装的已知保护缺口见 [README 迭代计划](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/README.md) 第 225–235 行；本次未修复。
+2. **事件与取消**：当前 [loop.py](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/services/agent-api/src/agent_api/agent/loop.py) 第 568–589 行先 await gather 执行工具，再记录 tool_call 的开始步骤。应改为执行前发开始、执行中发进度、结束/失败/超时/取消均闭合事件；否则命令执行耗时和活动状态不能可信显示。
+3. **返回值与附件**：当前 [loop.py](https://github.com/sunshine-lang/Valet/blob/720b3c3876cda7c0e19ade6f2da9974fe500cdc7/services/agent-api/src/agent_api/agent/loop.py) 第 706–711 行把全部工具返回值 JSON 化为文本。要支持图片、浏览器截图与大体积输出，需要内容块或 artifact 引用；同时控制输出预算，避免把图片 base64 或整份文件塞进普通追踪文本。
 4. **运行恢复与预算**：活动任务和进程句柄、结构化等待状态需要持久化或明确不可恢复策略；按 run 和子任务核算预算。MCP 和 subagent 接入应复用这些机制，不各自再建一套。
 
 本次产出是源码核查与研究报告，未改变工具实现、配置或运行服务；未运行完整测试套件。

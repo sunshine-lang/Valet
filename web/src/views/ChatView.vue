@@ -92,9 +92,7 @@ const PROBES = [
 ]
 
 const emptyPlaceholder = computed(() =>
-  sessions.llmConfigured === false
-    ? '配置模型后即可开始对话…'
-    : previewPrompt.value ? '' : '问点什么，或者指向下面的推荐任务看看提示…',
+  previewPrompt.value ? '' : '问点什么，或者指向下面的推荐任务看看提示…',
 )
 
 const composerPlaceholder = computed(() => {
@@ -142,7 +140,7 @@ const contextEstimate = computed(() => {
     (sum, skill) => sum + charsToTokens(`${skill.name}：${skill.description}`),
     0,
   )
-  return { limit, system, tools: toolTokens, messages, connectors: 0, skills }
+  return { limit, system, tools: toolTokens, messages, skills }
 })
 
 onMounted(async () => {
@@ -331,7 +329,6 @@ watch(
           ref="composer"
           v-model="input"
           hero
-          :disabled="!modelReady"
           :model="agentConfig?.model"
           :models="models"
           :effort="agentConfig?.thinking_effort"
@@ -402,7 +399,7 @@ watch(
 
           <div class="space-y-4">
             <div class="flex items-center gap-2.5">
-              <AgentOrb size="sm" :active="isLive(g)" :letter="agentName.slice(0, 1)" />
+              <AgentOrb :active="isLive(g)" :letter="agentName.slice(0, 1)" />
               <span class="text-[15px] font-semibold tracking-tight">{{ agentName }}</span>
             </div>
             <div class="min-w-0 space-y-2.5">

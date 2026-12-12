@@ -1,5 +1,7 @@
 # Ego Lite 四项复测与百炼模型配置 · 2026-10-12
 
+> 以下结果只对应 10 月 12 日的复测。后续版本已移除模拟模型模式。工具耗时、取消步骤和会话清理的后续核对见 [10 月 22 日验收记录](harness-tools-validation-2026-10-22.md)。当前配置方法见 [README](../README.md#快速开始)。
+
 已把截图中的 12 个百炼模型加入当前项目，其中新增 9 个；全部 12 个真实连接探针通过，现有页面已生效。当前默认模型仍为 `deepseek-v4.1-flash`，原有 12 次运行、7 个会话及工具配置数量已在后端重启前后核对保留。
 
 本次验收范围按用户补充限定为阿里云百炼。其他供应商尚未对接，不作为当前接入失败项；早期跨供应商测试仅使用假密钥和脚本模型，没有向其他供应商发出真实请求。
@@ -30,7 +32,7 @@
 | `qwen3.8-max` | 新增 | 通过（HTTP 200） | 7.69 秒 |
 | `qwen3.7-flash` | 新增 | 通过（HTTP 200） | 5.96 秒 |
 
-代码仅在 [providers.py](../services/agent-api/src/agent_api/llm/providers.py#L70) 追加模型目录。新增模型价格保持未核实状态，没有把账号免费额度写成永久零单价，也未修改 `.env` 或当前默认模型。
+代码仅在 [providers.py](https://github.com/sunshine-lang/Valet/blob/31f11dcf2209672cabac22df31400c6cbf7d74ab/services/agent-api/src/agent_api/llm/providers.py#L70) 追加模型目录。新增模型价格保持未核实状态，没有把账号免费额度写成永久零单价，也未修改 `.env` 或当前默认模型。
 
 ![真实服务中的 12 个百炼模型](assets/valet-bailian-models-2026-10-12.png)
 

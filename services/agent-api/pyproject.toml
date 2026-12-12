@@ -1,7 +1,7 @@
 [project]
 name = "agent-api"
 version = "0.1.0"
-description = "小e 智能体调试台后端：智能体主循环、工具、护栏与追踪"
+description = "Valet 智能体工作台后端"
 requires-python = ">=3.12"
 dependencies = [
     "aiosqlite>=0.22.1",

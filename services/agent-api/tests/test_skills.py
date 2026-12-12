@@ -8,7 +8,7 @@ import pytest
 from conftest import finished_run, new_session, parse_sse, text
 
 from agent_api.config import get_settings
-from agent_api.skills import load_catalog, resolve_catalog, resolve_skills_dir
+from agent_api.skills import find_skill, load_catalog, resolve_catalog, resolve_skills_dir
 from agent_api.skills.importer import SkillImportError, import_skill_zip
 from agent_api.tools.base import ToolContext, ToolError
 from agent_api.tools.skills import CreateSkill, ReadSkill
@@ -25,6 +25,13 @@ def test_repo_splits_market_and_builtin_skills():
     assert skills["docx"].source == "builtin"
     assert skills["pptx"].source == "builtin"
     assert "/uploads" in skills["read-uploads"].body
+
+
+def test_deprecated_find_skill_still_reads_a_single_directory():
+    root = resolve_skills_dir(get_settings()) / "builtin"
+    with pytest.warns(DeprecationWarning, match="find_skill"):
+        skill = find_skill(root, "read-uploads")
+    assert skill is not None and skill.name == "read-uploads"
 
 
 async def test_read_skill_returns_instructions():

@@ -101,6 +101,21 @@ async def test_create_list_and_delete(client):
     assert (await client.delete(f"/api/schedules/{task_id}")).status_code == 204
 
 
+async def test_retired_wechat_field_is_ignored_on_create_and_edit(client):
+    body = {"name": "日报", "prompt": "整理记录", "notify_wechat": True, "enabled": False}
+    created = await client.post("/api/schedules", json=body)
+    assert created.status_code == 201
+    assert "notify_wechat" not in created.json()
+    task_id = created.json()["id"]
+    updated = await client.patch(
+        f"/api/schedules/{task_id}", json={**body, "name": "周报", "notify_wechat": False}
+    )
+    assert updated.status_code == 200
+    assert "notify_wechat" not in updated.json()
+    (task,) = (await client.get("/api/schedules")).json()
+    assert task["name"] == "周报" and "notify_wechat" not in task
+
+
 def test_interval_respects_minimum_gap():
     moment = _next(repeat="interval", interval_minutes=5)
     assert moment - datetime(2026, 10, 11, 1, 0, tzinfo=UTC) == timedelta(minutes=5)

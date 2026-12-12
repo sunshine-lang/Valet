@@ -107,15 +107,18 @@
 
 ## 证据索引
 
-- [工具页截图](qa/harness-tools-2026-10-21/01-tools.png)
-- [文件检索截图](qa/harness-tools-2026-10-21/02-files.png)、[实际调用与结果](qa/harness-tools-2026-10-21/02-files.json)
-- [分页读取实际结果](qa/harness-tools-2026-10-21/03-read-pages.json)
-- [网页成功路径](qa/harness-tools-2026-10-21/04-web-success.json)、[网页失败卡片截图](qa/harness-tools-2026-10-21/05-web-errors.png)
-- [命令确认卡](qa/harness-tools-2026-10-21/06-command-pending.png)、[拒绝后的结果](qa/harness-tools-2026-10-21/07-command-rejected.json)
-- [后台进程](qa/harness-tools-2026-10-21/09-background-started.png)、[EOF 后完成](qa/harness-tools-2026-10-21/13-process-eof.json)
-- [退出码和超时](qa/harness-tools-2026-10-21/14-command-errors.json)、[主动终止](qa/harness-tools-2026-10-21/15-process-terminated.json)
-- [取消追踪截图](qa/harness-tools-2026-10-21/17-cancel-trace.png)、[PID 与追踪核对](qa/harness-tools-2026-10-21/18-lifecycle-checks.json)
-- [删除会话前后核对](qa/harness-tools-2026-10-21/21-delete-checks.json)
+以下 17 张截图保存在[验收提交 `9d230a8`](https://github.com/sunshine-lang/Valet/tree/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21) 中，原始工具结果、测试脚本和 JUnit 记录仍随仓库提供。
+
+| 操作 | 验收截图 | 原始记录 |
+| --- | --- | --- |
+| 工具与文件 | [工具开关](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/01-tools.png)、[文件检索](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/02-files.png)、[分页读取](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/03-read-pages.png) | [文件检索结果](qa/harness-tools-2026-10-21/02-files.json)、[分页内容](qa/harness-tools-2026-10-21/03-read-pages.json) |
+| 网页读取 | [网页读取](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/04-web-success.png)、[网页错误](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/05-web-errors.png) | [成功结果](qa/harness-tools-2026-10-21/04-web-success.json)、[错误信息](qa/harness-tools-2026-10-21/05-web-errors.json) |
+| 命令审批 | [命令确认](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/06-command-pending.png)、[拒绝命令](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/07-command-rejected.png) | [待确认](qa/harness-tools-2026-10-21/06-command-pending.json)、[已拒绝](qa/harness-tools-2026-10-21/07-command-rejected.json) |
+| 后台进程 | [进程转入后台](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/09-background-started.png) | [启动前](qa/harness-tools-2026-10-21/08-background-pending.json)、[启动后](qa/harness-tools-2026-10-21/09-background-started.json) |
+| 进程输入 | [写入输入](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/11-process-input.png)、[补发换行](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/12-process-newline.png)、[发送 EOF](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/13-process-eof.png) | [写入前](qa/harness-tools-2026-10-21/10-process-write-pending.json)、[初次输入](qa/harness-tools-2026-10-21/11-process-input.json)、[缺失的换行](qa/harness-tools-2026-10-21/12-process-newline.json)、[EOF 结果](qa/harness-tools-2026-10-21/13-process-eof.json) |
+| 退出与终止 | [退出码与超时](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/14-command-errors.png)、[主动终止](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/15-process-terminated.png) | [退出码与超时](qa/harness-tools-2026-10-21/14-command-errors.json)、[终止结果](qa/harness-tools-2026-10-21/15-process-terminated.json) |
+| 取消与追踪 | [取消运行](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/16-run-cancelled.png)、[取消追踪](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/17-cancel-trace.png) | [取消结果](qa/harness-tools-2026-10-21/16-run-cancelled.json)、[PID 与追踪核对](qa/harness-tools-2026-10-21/18-lifecycle-checks.json) |
+| 删除会话 | [删除前](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/20-cleanup-started.png)、[删除后](https://github.com/sunshine-lang/Valet/blob/9d230a82258990bb84c3e0e60bf2a4ab6ae3d120/docs/qa/harness-tools-2026-10-21/21-session-deleted.png) | [待确认](qa/harness-tools-2026-10-21/19-cleanup-pending.json)、[清理前](qa/harness-tools-2026-10-21/20-cleanup-started.json)、[清理后](qa/harness-tools-2026-10-21/21-delete-checks.json) |
 
 ## 中断及结束状态
 

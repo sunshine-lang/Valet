@@ -6,7 +6,7 @@ from agent_api.llm.base import (
     ThinkingDelta,
     ToolCall,
 )
-from agent_api.llm.catalog import (
+from agent_api.llm.providers import (
     MODEL_CATALOG,
     ModelInfo,
     estimate_cost,

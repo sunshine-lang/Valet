@@ -1,10 +1,10 @@
 # 通用工具使用说明
 
-本轮实现四组能力：文件检索、文件分页、静态网页正文读取、主机命令与进程管理。当前共 15 个正式工具。沙箱、知识库、浏览器、多 Agent 和原生 Office/PDF 生成工具不在本轮范围内。
+本文介绍文件检索、文件分页、静态网页正文读取、主机命令与进程管理。工作台内置 15 个工具，另可接入[本地 MCP 工具](../README.md#核心能力)。
 
 ## 工具开关与权限
 
-新配置默认启用全部工具；旧配置首次启动时补入 `glob`、`grep`、`web_fetch`、`exec_command`、`process`，之后会保留手动关闭的开关。
+新配置默认启用内置工具，本地 MCP 工具需要单独启用。从早期版本升级时，工作台会补入 `glob`、`grep`、`web_fetch`、`exec_command`、`process`，之后保留手动关闭的开关。
 
 文件检索与读取沿用 Workspace 的路径权限和敏感文件过滤。`web_fetch` 属于 network：`ask` 模式需确认，`assist/full` 直接执行。`exec_command` 与 `process.write` 属于 command：`ask/assist` 需本次或本会话确认，`full` 直接执行。读取、等待和终止当前会话已有进程不重复申请命令授权，句柄归属仍由后端验证。
 

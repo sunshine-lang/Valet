@@ -4,7 +4,6 @@ import sys
 
 from conftest import call, finished_run, new_session, parse_sse, run_steps, send, text
 
-from agent_api.agent.runs import enable_harness_tools_once
 from agent_api.models import AgentConfig
 
 
@@ -176,12 +175,12 @@ async def test_upgrade_seeding_and_switch_preservation(client):
         row = await db.get(AgentConfig, 1)
         row.data = {"enabled_tools": ["calculator"], "file_tools_seeded": True}
         await db.commit()
-    await enable_harness_tools_once(app.state.db)
+    await app.state.db.create_all()
     config = (await client.get("/api/agent-config")).json()["config"]
     assert {"glob", "grep", "web_fetch", "exec_command", "process"} <= set(config["enabled_tools"])
     config["enabled_tools"].remove("exec_command")
     await client.put("/api/agent-config", json=config)
-    await enable_harness_tools_once(app.state.db)
+    await app.state.db.create_all()
     saved = (await client.get("/api/agent-config")).json()["config"]
     assert "exec_command" not in saved["enabled_tools"]
     assert "api_key" not in saved

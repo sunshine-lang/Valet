@@ -136,8 +136,6 @@ export interface ChatSession {
   permission_mode?: 'ask' | 'assist' | 'full'
 }
 
-export type PermissionChoice = 'once' | 'session' | 'reject'
-
 export interface PendingConfirmation {
   run_id: string
   tool_call_id: string
@@ -212,7 +210,6 @@ export interface ScheduledTask {
   once_on: string | null
   valid_from: string | null
   valid_until: string | null
-  notify_wechat: boolean
   enabled: boolean
   next_run_at: string | null
   last_run_at: string | null

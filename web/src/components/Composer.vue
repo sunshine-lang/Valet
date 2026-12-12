@@ -32,7 +32,6 @@ const props = withDefaults(
       system: number
       tools: number
       messages: number
-      connectors: number
       skills: number
     }
   }>(),
@@ -48,7 +47,7 @@ const props = withDefaults(
     allowImages: false,
     previewText: '',
     skills: () => [],
-    context: () => ({ limit: 131_072, system: 0, tools: 0, messages: 0, connectors: 0, skills: 0 }),
+    context: () => ({ limit: 131_072, system: 0, tools: 0, messages: 0, skills: 0 }),
   },
 )
 const emit = defineEmits<{
@@ -130,9 +129,8 @@ const contextParts = computed(() => {
   )
   return [
     { key: 'system', label: '系统提示词', tokens: base.system, dot: 'bg-foreground/80', bar: 'bg-foreground/80' },
-    { key: 'tools', label: '工具及子智能体', tokens: base.tools, dot: 'bg-foreground/55', bar: 'bg-foreground/55' },
+    { key: 'tools', label: '工具（含 MCP）', tokens: base.tools, dot: 'bg-foreground/55', bar: 'bg-foreground/55' },
     { key: 'messages', label: '对话消息', tokens: base.messages, dot: 'bg-foreground/35', bar: 'bg-foreground/35' },
-    { key: 'connectors', label: '连接器及MCP', tokens: base.connectors, dot: 'bg-foreground/20', bar: 'bg-foreground/20' },
     { key: 'skills', label: '技能', tokens: base.skills + selected, dot: 'bg-foreground', bar: 'bg-foreground' },
   ]
 })

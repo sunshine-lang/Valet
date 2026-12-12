@@ -7,8 +7,8 @@ import { computed, ref } from 'vue'
 
 const source = await readFile(new URL('../src/stores/chat.ts', import.meta.url), 'utf8')
 
-// 使用真实 Pinia 更新已有实例；依赖仅替换不涉及本次场景的网络、追踪和提示。
-function loadStore(code, hot) {
+// 使用真实 Pinia，按用例替换网络和追踪依赖。
+function loadStore(code, hot, overrides = {}) {
   const dependencies = {
     acceptHMRUpdate,
     defineStore,
@@ -24,6 +24,7 @@ function loadStore(code, hot) {
     ApiError: class extends Error {},
     useSessionsStore: () => ({}),
     useTraceStore: () => ({}),
+    ...overrides,
   }
   const prepared = code
     .replace(/^import .*\n/gm, '')
@@ -63,3 +64,40 @@ test('热更新新增反馈方法时，已打开的对话保留消息且能点�
   await opened.setFeedback('assistant-1', feedback)
   assert.deepEqual(opened.messages[0].feedback, feedback)
 })
+
+for (const switchAway of [false, true]) {
+  test(switchAway ? '切走后保留原会话追踪，后续消息不进入新会话' : '当前会话的每个步骤和运行事件只记录一次', async () => {
+    setActivePinia(createPinia())
+    const recorded = []
+    const run = { id: 'r1', session_id: 'first', status: 'running' }
+    const step = { id: 's1', run_id: run.id, status: 'running' }
+    const chat = loadStore(source, undefined, {
+      useSessionsStore: () => ({ refresh() {}, refreshUsage() {} }),
+      useTraceStore: () => ({
+        upsertRun: (r) => recorded.push([r.id, r.status]),
+        upsertStep: (s) => recorded.push([s.id, s.status]),
+      }),
+      api: {
+        async createSession() { return { id: 'first' } },
+        async getSession(id) {
+          return { session: { id }, messages: [{ id: 'other' }], runs: [], pending_confirmation: null }
+        },
+        async sendMessage(id, text, files, skills, permission, emit) {
+          emit({ event: 'run.started', data: { run, user_message: { id: 'user', seq: 1 } } })
+          if (switchAway) await chat.open('second')
+          emit({ event: 'step.started', data: step })
+          emit({ event: 'step.completed', data: { ...step, status: 'ok' } })
+          emit({ event: 'message.completed', data: { id: 'reply', role: 'assistant' } })
+          emit({ event: 'run.finished', data: { ...run, status: 'completed' } })
+        },
+      },
+    })()
+
+    await chat.send('你好')
+    assert.deepEqual(recorded, [['r1', 'running'], ['s1', 'running'], ['s1', 'ok'], ['r1', 'completed']])
+    assert.equal(chat.sessionId, switchAway ? 'second' : 'first')
+    assert.deepEqual(chat.messages.map((m) => m.id), switchAway ? ['other'] : ['user', 'reply'])
+    assert.deepEqual(chat.runs.map((r) => r.status), switchAway ? [] : ['completed'])
+    assert.equal(chat.busy, false)
+  })
+}

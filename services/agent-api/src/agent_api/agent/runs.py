@@ -13,7 +13,6 @@ from agent_api.config import Settings, get_settings
 from agent_api.db import Database
 from agent_api.llm.providers import require_credentials
 from agent_api.models import AgentConfig, ChatSession, Message, Run, Step, utcnow
-from agent_api.tools.files import FILE_TOOL_NAMES
 from agent_api.tracing import serialize_run
 from agent_api.uploads import AttachmentError, save_attachment
 from agent_api.workspace import Workspace
@@ -69,9 +68,8 @@ async def load_agent_settings(db: Database, environment: Settings | None = None)
 
 
 class _LiveRun:
-    def __init__(self, session_id: uuid.UUID, stream: EventStream, inbox: SteeringInbox) -> None:
+    def __init__(self, session_id: uuid.UUID, inbox: SteeringInbox) -> None:
         self.session_id = session_id
-        self.stream = stream
         self.inbox = inbox
         self.cancellation = RunCancellation()
 
@@ -254,7 +252,7 @@ class RunManager:
         confirmation: Confirmation | None,
     ) -> None:
         inbox = SteeringInbox()
-        live = _LiveRun(session_id, stream, inbox)
+        live = _LiveRun(session_id, inbox)
         self._live[run_id] = live
 
         async def _run() -> None:
@@ -316,67 +314,4 @@ async def recover_interrupted_runs(db: Database) -> None:
             .values(status="failed", stop_reason="server_restart", error="服务重启，运行被中断")
         )
         await s.execute(update(Step).where(Step.status == "running").values(status="cancelled"))
-        await s.commit()
-
-
-async def relax_legacy_run_timeout(db: Database) -> None:
-    """旧默认把整次运行卡在 120 秒。还没单独配过空闲超时的，改成 15 分钟后再收尾。"""
-    async with db.sessionmaker() as s:
-        row = await s.get(AgentConfig, 1)
-        if row is None:
-            return
-        data = dict(row.data or {})
-        if "stream_idle_s" in data or data.get("run_timeout_s") != 120:
-            return
-        data["run_timeout_s"] = 900
-        row.data = data
-        await s.commit()
-
-
-async def enable_file_tools_once(db: Database) -> None:
-    """已有配置里补上文件工具，只补一次，之后用户关掉会保留。"""
-    await _seed_pre_harness_tools(db, FILE_TOOL_NAMES, "file_tools_seeded")
-
-
-async def enable_read_skill_once(db: Database) -> None:
-    """已有配置里补上 read_skill，只补一次，之后用户关掉会保留。"""
-    await _seed_pre_harness_tools(db, ("read_skill",), "read_skill_seeded")
-
-
-async def enable_create_skill_once(db: Database) -> None:
-    """已有配置里补上 create_skill，只补一次，之后用户关掉会保留。"""
-    await _seed_pre_harness_tools(db, ("create_skill",), "create_skill_seeded")
-
-
-async def enable_harness_tools_once(db: Database) -> None:
-    """只在首次升级补入新增工具，后续保留用户的开关选择。"""
-    async with db.sessionmaker() as session:
-        row = await session.get(AgentConfig, 1)
-        if row is None or (row.data or {}).get("harness_tools_seeded"):
-            return
-        data = dict(row.data or {})
-        if "enabled_tools" in data:
-            data["enabled_tools"] = list(dict.fromkeys([
-                *data["enabled_tools"], "glob", "grep", "web_fetch", "exec_command", "process",
-            ]))
-        data["harness_tools_seeded"] = True
-        row.data = data
-        await session.commit()
-
-
-async def _seed_pre_harness_tools(db: Database, names: tuple[str, ...], flag: str) -> None:
-    async with db.sessionmaker() as s:
-        row = await s.get(AgentConfig, 1)
-        if row is None or (row.data or {}).get(flag):
-            return
-        data = dict(row.data or {})
-        # 早期 harness 版本首次保存时只写了最新标记，列表已经包含用户的取舍。
-        if "enabled_tools" in data and not data.get("harness_tools_seeded"):
-            enabled = list(data["enabled_tools"])
-            for name in names:
-                if name not in enabled:
-                    enabled.append(name)
-            data["enabled_tools"] = enabled
-        data[flag] = True
-        row.data = data
         await s.commit()

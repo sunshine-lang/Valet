@@ -18,9 +18,6 @@ Reply = LLMResult | Callable[[LLMRequest], LLMResult]
 class FakeLLM:
     """按顺序返回预设回复的假模型；每次调用的请求会被记下来供断言。"""
 
-    provider = "fake"
-    priced = True
-
     def __init__(self) -> None:
         self.replies: list[Reply] = []
         self.requests: list[LLMRequest] = []

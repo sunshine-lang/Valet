@@ -314,7 +314,6 @@ function payload() {
     once_on: draft.value.repeat === 'once' ? draft.value.onceOn : null,
     valid_from: draft.value.repeat === 'once' ? null : draft.value.validFrom,
     valid_until: draft.value.repeat === 'once' ? null : draft.value.validUntil,
-    notify_wechat: false,
     enabled: draft.value.enabled,
   }
 }
@@ -357,7 +356,6 @@ async function toggleTask(task: ScheduledTask, enabled: boolean) {
       once_on: task.once_on,
       valid_from: task.valid_from,
       valid_until: task.valid_until,
-      notify_wechat: task.notify_wechat,
       enabled,
     })
     await load()

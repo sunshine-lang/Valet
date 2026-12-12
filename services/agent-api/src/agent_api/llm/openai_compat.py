@@ -5,7 +5,7 @@ import httpx
 from openai import AsyncOpenAI
 
 from agent_api.llm.base import LLMRequest, LLMResult, TextDelta, ThinkingDelta, ToolCall
-from agent_api.llm.catalog import reasoning_params
+from agent_api.llm.providers import reasoning_params
 
 
 @dataclass
@@ -18,18 +18,14 @@ class _PartialToolCall:
 class OpenAICompatClient:
     """任意兼容 OpenAI Chat Completions 的服务（百炼、DeepSeek、vLLM 等）。"""
 
-    priced = True
-
     def __init__(
         self,
         *,
         api_key: str,
         base_url: str,
-        provider: str,
         timeout_s: float = 300.0,
         extra_body: dict | None = None,
     ) -> None:
-        self.provider = provider
         self._api_key = api_key
         self._base_url = base_url
         # 读超时只兜住「一块数据都等不到」。真正的空闲判断在主循环里，有输出就会重置。

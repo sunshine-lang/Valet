@@ -5,15 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from agent_api.agent.loop import AgentRunner
-from agent_api.agent.runs import (
-    RunManager,
-    enable_create_skill_once,
-    enable_file_tools_once,
-    enable_harness_tools_once,
-    enable_read_skill_once,
-    recover_interrupted_runs,
-    relax_legacy_run_timeout,
-)
+from agent_api.agent.runs import RunManager, recover_interrupted_runs
 from agent_api.api import router
 from agent_api.config import Settings, get_settings
 from agent_api.db import Database
@@ -33,7 +25,6 @@ def build_llm(settings: Settings) -> LLMClient:
     return OpenAICompatClient(
         api_key=settings.dashscope_api_key or "not-configured",
         base_url=settings.dashscope_base_url,
-        provider="dashscope",
     )
 
 
@@ -51,11 +42,6 @@ def create_app(
         db = Database(settings.database_url)
         await db.create_all()
         await recover_interrupted_runs(db)
-        await enable_file_tools_once(db)
-        await enable_read_skill_once(db)
-        await enable_create_skill_once(db)
-        await enable_harness_tools_once(db)
-        await relax_legacy_run_timeout(db)
         workspace_root = resolve_upload_dir(settings)
         skills_dir = resolve_skills_dir(settings)
         user_skills_dir = resolve_user_skills_dir(settings)

@@ -182,7 +182,6 @@ def serialize_task(task: ScheduledTask) -> dict:
         "month": task.month,
         "valid_from": task.valid_from,
         "valid_until": task.valid_until,
-        "notify_wechat": task.notify_wechat,
         "enabled": task.enabled,
         "next_run_at": iso_utc(task.next_run_at) if task.next_run_at else None,
         "last_run_at": iso_utc(task.last_run_at) if task.last_run_at else None,

@@ -5,7 +5,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-ZONES = ("uploads", "workspace", "outputs")
 MAX_READ_BYTES = 100_000
 MAX_WRITE_CHARS = 100_000
 SECRET_NAMES = frozenset({".git", ".env", "credentials.json", "id_rsa", "id_ed25519"})

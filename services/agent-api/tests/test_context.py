@@ -1,6 +1,6 @@
 import uuid
 
-from agent_api.agent.context import prune_history, select_history, to_llm_messages
+from agent_api.agent.context import select_history, to_llm_messages
 from agent_api.llm import reasoning_params
 from agent_api.models import Message
 
@@ -45,15 +45,15 @@ def test_prune_keeps_recent_messages_and_tool_pairs():
         ),
         Message(session_id=session_id, seq=4, role="user", content="新问题"),
     ]
-    kept, omitted = prune_history(history, budget_chars=20)
-    assert omitted is True
-    assert [message.seq for message in kept] == [4]
-    wide, not_omitted = prune_history(history, budget_chars=10_000)
-    assert not_omitted is False
-    assert [message.seq for message in wide] == [1, 2, 3, 4]
-    paired, pair_omitted = prune_history(history, budget_chars=80)
-    assert pair_omitted is True
-    assert [message.seq for message in paired] == [2, 3, 4]
+    kept = select_history(history, budget_chars=20)
+    assert kept.omitted_seq_ranges == [[1, 3]]
+    assert [message.seq for message in kept.messages] == [4]
+    wide = select_history(history, budget_chars=10_000)
+    assert wide.omitted_seq_ranges == []
+    assert [message.seq for message in wide.messages] == [1, 2, 3, 4]
+    paired = select_history(history, budget_chars=80)
+    assert paired.omitted_seq_ranges == [[1, 1]]
+    assert [message.seq for message in paired.messages] == [2, 3, 4]
 
 
 def test_reasoning_effort_maps_per_model_family():

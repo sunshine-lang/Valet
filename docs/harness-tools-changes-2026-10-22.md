@@ -1,6 +1,6 @@
 # 四组 Harness 工具变更总览
 
-本轮从 `720b3c3876cda7c0e19ade6f2da9974fe500cdc7` 开始扩展工具能力，正式工具由 10 个增加到 15 个，同时扩展原有 `read_file`。交付分支为 `codex/harness-tools`。
+本次改动从 `720b3c3` 到 `9d230a8`，正式工具由 10 个增加到 15 个，同时扩展了原有的 `read_file`。
 
 ## 改了什么
 
@@ -42,12 +42,12 @@
 
 ## 如何查看完整差异
 
-GitHub 上比较 `main...codex/harness-tools`，可以查看三条提交和全部文件差异。固定基线的本地查看方式：
+在 GitHub 查看[三条提交和全部文件差异](https://github.com/sunshine-lang/Valet/compare/720b3c3876cda7c0e19ade6f2da9974fe500cdc7...9d230a82258990bb84c3e0e60bf2a4ab6ae3d120)，或在本地按同一组提交核对。
 
 ```sh
-git log --reverse --format=fuller 720b3c3..codex/harness-tools
-git diff --stat 720b3c3...codex/harness-tools
-git diff 720b3c3...codex/harness-tools -- services/agent-api web/src
+git log --reverse --format=fuller 720b3c3..9d230a8
+git diff --stat 720b3c3...9d230a8
+git diff 720b3c3...9d230a8 -- services/agent-api web/src
 ```
 
 提交和推送不会重启正在运行的后端。验收结束时日常 8000 端口仍加载旧的 10 个工具，使用新增能力需要单独重启服务。

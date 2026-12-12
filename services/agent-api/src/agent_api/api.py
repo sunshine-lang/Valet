@@ -730,7 +730,6 @@ class ScheduleBody(BaseModel):
     once_on: str | None = None
     valid_from: str | None = None
     valid_until: str | None = None
-    notify_wechat: bool = False
     enabled: bool = True
 
     @model_validator(mode="after")

@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    image: ${VALET_POSTGRES_IMAGE:-postgres:17}
     environment:
       POSTGRES_USER: valet
       POSTGRES_PASSWORD: valet

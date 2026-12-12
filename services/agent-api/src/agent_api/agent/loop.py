@@ -443,7 +443,7 @@ class AgentRunner:
             output_tokens=result.output_tokens,
             cost_cny=(
                 estimate_cost(s.settings.model, result.input_tokens, result.output_tokens)
-                if self.llm.priced
+                if getattr(self.llm, "priced", True)
                 else 0.0
             ),
             attributes={

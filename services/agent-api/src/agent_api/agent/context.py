@@ -124,13 +124,6 @@ def select_history(
     return HistorySelection(messages, omitted, max(0, used - budget_chars))
 
 
-def prune_history(
-    history: list[Message], budget_chars: int = CONTEXT_CHAR_BUDGET
-) -> tuple[list[Message], bool]:
-    selection = select_history(history, budget_chars)
-    return selection.messages, bool(selection.omitted_seq_ranges)
-
-
 def to_llm_messages(
     system_prompt: str,
     history: list[Message],

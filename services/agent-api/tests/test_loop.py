@@ -21,8 +21,17 @@ async def test_final_answer_without_tools(client, fake_llm):
     assert run["stop_reason"] == "final_answer"
     assert run["llm_calls"] == 1
     assert run["input_tokens"] == 100
-    assert run["cost_cny"] is not None
+    assert run["cost_cny"] > 0
     assert run["config_snapshot"]["model"] == "deepseek-v4-flash-0731"
+
+
+async def test_unpriced_client_records_usage_without_cost(client, fake_llm):
+    fake_llm.priced = False
+    fake_llm.script(text("你好！"))
+    run = finished_run(await send(client, await new_session(client), "你好"))
+    (step,) = await run_steps(client, run["id"])
+    assert run["input_tokens"] == step["input_tokens"] == 100
+    assert run["cost_cny"] == step["cost_cny"] == 0
 
 
 async def test_tool_success_then_answer(client, fake_llm):

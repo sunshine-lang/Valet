@@ -140,7 +140,6 @@ class ScheduledTask(Base):
     once_on: Mapped[str | None] = mapped_column(String(10), nullable=True)
     valid_from: Mapped[str | None] = mapped_column(String(10), nullable=True)
     valid_until: Mapped[str | None] = mapped_column(String(10), nullable=True)
-    notify_wechat: Mapped[bool] = mapped_column(Boolean, default=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ShieldCheckIcon, TimerIcon } from '@lucide/vue'
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Switch } from '@/components/ui/switch'
 import { api, ApiError } from '@/lib/api'
@@ -9,14 +9,6 @@ import type { AgentConfig, JsonSchema, ToolInfo } from '@/lib/types'
 const tools = ref<ToolInfo[]>([])
 const config = ref<AgentConfig | null>(null)
 const enabled = ref<Set<string>>(new Set())
-
-const groups = computed(() => [
-  {
-    title: '可用工具',
-    hint: '查询、文件检索、网页正文与命令工具均执行真实操作。按需调整开关。',
-    items: tools.value,
-  },
-].filter((group) => group.items.length))
 
 onMounted(async () => {
   const [t, cfg] = await Promise.all([api.listTools(), api.getAgentConfig()])
@@ -63,12 +55,12 @@ function constraints(p: Record<string, unknown>) {
 
 <template>
   <div class="grid max-w-4xl gap-8">
-    <section v-for="group in groups" :key="group.title" class="grid gap-4">
+    <section v-if="tools.length" class="grid gap-4">
       <div>
-        <h2 class="text-sm font-medium">{{ group.title }}</h2>
-        <p class="mt-1 text-xs text-muted-foreground">{{ group.hint }}</p>
+        <h2 class="text-sm font-medium">可用工具</h2>
+        <p class="mt-1 text-xs text-muted-foreground">查询、文件检索、网页正文与命令工具均执行真实操作。按需调整开关。</p>
       </div>
-      <article v-for="t in group.items" :key="t.name" class="rounded-2xl border p-5">
+      <article v-for="t in tools" :key="t.name" class="rounded-2xl border p-5">
         <div class="flex flex-wrap items-center gap-2">
           <h3 class="font-mono text-[14px] font-semibold">{{ t.name }}</h3>
           <span v-if="t.probes" class="rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{{ t.example ? `示例：${t.probes}` : t.probes }}</span>
