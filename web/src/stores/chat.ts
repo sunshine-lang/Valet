@@ -2,9 +2,23 @@ import { acceptHMRUpdate, defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { api, ApiError } from '@/lib/api'
-import type { Message, MessageFeedback, PendingConfirmation, Run, StreamEvent, WorkspaceFile } from '@/lib/types'
+import type { Attachment, InputReceipt, Message, MessageFeedback, PendingConfirmation, Run, StreamEvent, WorkspaceFile } from '@/lib/types'
 import { useSessionsStore } from './sessions'
 import { useTraceStore } from './traces'
+
+interface Outgoing {
+  id: string
+  sid: string
+  target: string | null
+  text: string
+  files: (File | Attachment)[]
+  skills: string[]
+  permission: 'ask' | 'assist' | 'full'
+  state: 'waiting' | 'sending' | 'checking' | 'failed' | 'unknown'
+  error?: string
+}
+
+type StartStream = (receive: (event: StreamEvent) => void) => Promise<void>
 
 export const useChatStore = defineStore('chat', () => {
   const sessionId = ref<string | null>(null)
@@ -17,7 +31,20 @@ export const useChatStore = defineStore('chat', () => {
   const thinking = ref<{ runId: string; text: string } | null>(null)
   const activeRunId = ref<string | null>(null)
   const loading = ref(false)
+  const syncFailed = ref(false)
+  let cancelling: string | null = null
   const permissionMode = ref<'ask' | 'assist' | 'full'>('assist')
+
+  // 未确认的发送只保留在本页内存，切换会话时按会话隔离。
+  const outbox = ref<Outgoing[]>([])
+  const outgoing = computed(() => outbox.value.filter(item => item.sid === sessionId.value))
+  const pendingInputs = ref<InputReceipt[]>([])
+  const inputAction = ref<string | null>(null)
+  const creating = new Set<string>()
+  const streams = new Set<string>()
+  let revision = 0
+  let openingEvents: StreamEvent[] | null = null
+  let poll: ReturnType<typeof setTimeout> | undefined
 
   const traces = useTraceStore()
   const sessionsStore = useSessionsStore()
@@ -26,6 +53,14 @@ export const useChatStore = defineStore('chat', () => {
   const runsById = computed(() => Object.fromEntries(runs.value.map((r) => [r.id, r])))
 
   function reset() {
+    clearTimeout(poll)
+    revision++
+    openingEvents = null
+    loading.value = false
+    syncFailed.value = false
+    cancelling = null
+    pendingInputs.value = []
+    inputAction.value = null
     sessionId.value = null
     messages.value = []
     outputs.value = []
@@ -50,30 +85,83 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  async function open(id: string) {
-    if (sessionId.value === id && !loading.value) return
-    reset()
-    sessionId.value = id
-    void refreshOutputs(id)
-    loading.value = true
+  // 收件确认后首次查询也可能失败，此时还不知道有没有活动运行。
+  function checkLater(id: string) {
+    clearTimeout(poll)
+    const detached = activeRunId.value && !streams.has(activeRunId.value)
+    if ((syncFailed.value || detached) && typeof window !== 'undefined') {
+      poll = setTimeout(() => void sync(id), 2000)
+    }
+  }
+
+  async function sync(id: string, outputsCurrent = false) {
+    if (sessionId.value !== id) return
+    clearTimeout(poll)
+    const token = ++revision
     try {
       const detail = await api.getSession(id)
-      if (sessionId.value !== id) return
+      if (sessionId.value !== id || token !== revision) return
+      syncFailed.value = false
       messages.value = detail.messages
       runs.value = detail.runs
       pending.value = detail.pending_confirmation
       permissionMode.value = detail.session.permission_mode || 'assist'
       detail.runs.forEach((r) => traces.upsertRun(r))
+      const active = detail.runs.find(r => r.status === 'running')?.id ?? null
+      if (!active && !loading.value && !outputsCurrent) void refreshOutputs(id)
+      activeRunId.value = active
+      pendingInputs.value = detail.pending_inputs ?? []
+      // 回执查询或发送请求断开后，会话快照本身也能证明服务端已保存。
+      const local = outgoing.value[0]
+      if (local) {
+        const saved = [...detail.messages, ...pendingInputs.value].find(m => m.client_message_id === local.id)
+        if (saved) release(local, saved.run_id)
+      }
+    } catch {
+      if (sessionId.value === id && token === revision) syncFailed.value = true
     } finally {
-      loading.value = false
+      if (sessionId.value === id) checkLater(id)
     }
   }
 
-  async function ensureSession(): Promise<string> {
-    if (sessionId.value) return sessionId.value
-    const session = await api.createSession()
-    sessionId.value = session.id
-    return session.id
+  async function open(id: string) {
+    if (sessionId.value === id) {
+      if (syncFailed.value && !loading.value) await sync(id)
+      return
+    }
+    reset()
+    sessionId.value = id
+    void refreshOutputs(id)
+    loading.value = true
+    // 切回会话时，先装入历史，再按到达顺序合并仍在传输的事件。
+    const events: StreamEvent[] = []
+    openingEvents = events
+    await sync(id)
+    if (openingEvents !== events) return
+    openingEvents = null
+    loading.value = false
+    for (const event of events) handle(event)
+    checkLater(id)
+  }
+
+  function addMessage(m: Message) {
+    if (m.client_message_id) {
+      pendingInputs.value = pendingInputs.value.filter(p => p.client_message_id !== m.client_message_id)
+      const local = outgoing.value.find(item => item.id === m.client_message_id)
+      if (local) release(local, m.run_id)
+    }
+    if (messages.value.some(prev => prev.id === m.id ||
+        (m.client_message_id && prev.client_message_id === m.client_message_id))) return
+    messages.value.push(m)
+  }
+
+  function receiveInput(receipt: InputReceipt) {
+    const id = receipt.client_message_id
+    pendingInputs.value = pendingInputs.value.filter(item => item.client_message_id !== id)
+    if (receipt.state === 'pending' && !messages.value.some(m => m.client_message_id === id)) {
+      pendingInputs.value.push(receipt)
+    }
+    if (receipt.user_message) addMessage(receipt.user_message)
   }
 
   function upsertRun(run: Run) {
@@ -84,12 +172,21 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function handle(e: StreamEvent) {
+    // 草稿和步骤不改变正式消息、收件状态或当前运行，不应打断切回会话时的加载。
+    if (e.event !== 'message.delta' && e.event !== 'message.thinking' &&
+        e.event !== 'step.started' && e.event !== 'step.completed') revision++
     switch (e.event) {
+      case 'input.received':
+        receiveInput(e.data)
+        // 首页首发丢失 run.started 时，侧边栏也要换成服务端保存的标题。
+        if (e.data.user_message?.seq === 1) void sessionsStore.refresh()
+        break
       case 'run.started':
         upsertRun(e.data.run)
-        messages.value.push(e.data.user_message)
+        addMessage(e.data.user_message)
         activeRunId.value = e.data.run.id
         pending.value = null
+        inputAction.value = null
         if (e.data.user_message.seq === 1) sessionsStore.refresh()
         break
       case 'run.resumed':
@@ -106,8 +203,7 @@ export const useChatStore = defineStore('chat', () => {
         else thinking.value = { runId: e.data.run_id, text: e.data.text }
         break
       case 'message.completed':
-        if (messages.value.some((m) => m.id === e.data.id)) break
-        messages.value.push(e.data)
+        addMessage(e.data)
         if (e.data.role === 'assistant') {
           draft.value = null
           thinking.value = null
@@ -123,44 +219,87 @@ export const useChatStore = defineStore('chat', () => {
       case 'run.finished':
         upsertRun(e.data)
         void refreshOutputs(e.data.session_id)
+        if (cancelling === e.data.id) cancelling = null
+        if (activeRunId.value !== e.data.id) break
         activeRunId.value = null
         draft.value = null
+        if (pendingInputs.value.length) void sync(e.data.session_id, true)
         break
     }
   }
 
-  async function consume(sid: string, stream: Promise<void>) {
+  function release(item: Outgoing, target: string | null) {
+    if (!outbox.value.some(d => d.id === item.id)) return
+    outbox.value = outbox.value.filter(d => d.id !== item.id)
+    void sendNext(item.sid, target)
+  }
+
+  async function consume(sid: string, start: StartStream, item?: Outgoing) {
+    let streamRun: string | null = null
+    let finished = false
+    let accepted = false
+    let reload = false
     try {
-      await stream
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '连接中断，请稍后重试')
-    } finally {
-      if (sessionId.value === sid) {
-        if (activeRunId.value) {
-          // 流意外断开：以服务端状态为准重新加载
-          sessionId.value = null
-          await open(sid)
+      await start((event) => {
+        if (item && event.event === 'input.received' &&
+            (event.data.client_message_id !== item.id || event.data.session_id !== sid)) {
+          throw new Error('收到的回执与当前消息不符')
         }
-        activeRunId.value = null
-        draft.value = null
-        thinking.value = null
+        if (event.event === 'run.started' || event.event === 'run.resumed') {
+          streamRun = event.data.run.id
+          streams.add(streamRun)
+        }
+        if (event.event === 'run.finished') finished = true
+        if (sessionId.value === sid) {
+          if (openingEvents) openingEvents.push(event)
+          else handle(event)
+        } else if (event.event === 'step.started' || event.event === 'step.completed') traces.upsertStep(event.data)
+        else if (event.event === 'run.finished') traces.upsertRun(event.data)
+
+        if (event.event === 'input.received') reload = !streams.has(event.data.run_id)
+        if (event.event === 'run.started' || event.event === 'input.received') {
+          if (item && !accepted) {
+            const target = event.event === 'run.started' ? event.data.run.id : event.data.run_id
+            // 收件确认就放行下一条，不能等模型回答完才允许插话。
+            release(item, target)
+          }
+          accepted = true
+        }
+      })
+      if (!accepted && !streamRun) throw new Error('未收到发送回执')
+    } catch (err) {
+      if (item && !accepted) {
+        if (!outbox.value.some(d => d.id === item.id)) return
+        if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+          item.state = 'failed'
+          item.error = err.message
+        } else {
+          await lookup(item)
+        }
+      } else {
+        reload = true
+        toast.error(err instanceof ApiError ? err.message : '连接中断，正在核对运行状态')
       }
-      sessionsStore.refresh()
-      sessionsStore.refreshUsage()
+    } finally {
+      if (streamRun) streams.delete(streamRun)
+      if (streamRun && !finished) reload = true
+      if (reload && sessionId.value === sid) {
+        if (streamRun && streamRun === activeRunId.value) {
+          draft.value = null
+          thinking.value = null
+        }
+        await sync(sid)
+      }
+      if (streamRun) {
+        sessionsStore.refresh()
+        sessionsStore.refreshUsage()
+      }
     }
   }
 
-  /** 用户切到别的会话后，旧会话的流仍在继续：追踪照常记录，但不再写入当前对话。 */
-  function handlerFor(sid: string) {
-    return (e: StreamEvent) => {
-      if (sessionId.value === sid) return handle(e)
-      if (e.event === 'step.started' || e.event === 'step.completed') traces.upsertStep(e.data)
-      else if (e.event === 'run.finished') traces.upsertRun(e.data)
-    }
-  }
-
-  async function fileToAttachment(file: File) {
-    const bytes = new Uint8Array(await file.arrayBuffer())
+  async function fileToAttachment(file: File | Attachment, sid: string) {
+    const existing = 'media_type' in file
+    const bytes = new Uint8Array(existing ? await api.readAttachment(sid, file.path) : await file.arrayBuffer())
     let binary = ''
     const step = 0x8000
     for (let i = 0; i < bytes.length; i += step) {
@@ -168,39 +307,119 @@ export const useChatStore = defineStore('chat', () => {
     }
     return {
       name: file.name || 'file',
-      media_type: file.type || 'application/octet-stream',
+      media_type: (existing ? file.media_type : file.type) || 'application/octet-stream',
       data_base64: btoa(binary),
     }
   }
 
-  async function send(text: string, files: File[] = [], skills: string[] = []) {
-    const id = await ensureSession()
-    const attachments = await Promise.all(files.map(fileToAttachment))
-    const steering = activeRunId.value !== null
-    const stream = api.sendMessage(id, text, attachments, skills, permissionMode.value, handlerFor(id))
-    if (steering) {
-      try {
-        await stream
-      } catch (err) {
-        toast.error(err instanceof ApiError ? err.message : '插话失败')
+  async function lookup(item: Outgoing) {
+    item.state = 'checking'
+    try {
+      const receipt = await api.getInput(item.sid, item.id)
+      if (sessionId.value === item.sid) {
+        handle({ event: 'input.received', data: receipt })
+        if (!streams.has(receipt.run_id)) await sync(item.sid)
       }
-      return
+      release(item, receipt.run_id)
+    } catch (error) {
+      item.state = error instanceof ApiError && error.status === 404 ? 'failed' : 'unknown'
+      item.error = item.state === 'failed' ? '未查到回执，原内容已保留' : '暂时无法确认是否收到'
     }
-    await consume(id, stream)
+  }
+
+  async function sendNext(sid: string, target: string | null = null) {
+    const item = outbox.value.find(d => d.sid === sid)
+    if (!item || item.state !== 'waiting') return
+    item.state = 'sending'
+    item.target ??= target
+    try {
+      if (creating.has(sid)) {
+        await api.createSession(sid)
+        creating.delete(sid)
+        sessionsStore.refresh()
+      }
+      const files = await Promise.all(item.files.map(f => fileToAttachment(f, sid)))
+      await consume(sid, emit => api.sendMessage(
+        sid, item.text, files, item.skills, item.permission, emit, item.id, item.target,
+      ), item)
+    } catch (error) {
+      item.state = 'failed'
+      item.error = error instanceof ApiError ? error.message : '创建会话或读取附件失败，原内容已保留'
+    }
+  }
+
+  function send(text: string, files: (File | Attachment)[] = [], skills: string[] = []) {
+    if (!sessionId.value) {
+      sessionId.value = crypto.randomUUID()
+      creating.add(sessionId.value)
+    }
+    const sid = sessionId.value
+    outbox.value.push({
+      id: crypto.randomUUID(), sid, text, files, skills,
+      permission: permissionMode.value, target: activeRunId.value, state: 'waiting',
+    })
+    return sendNext(sid)
+  }
+
+  async function retry(item: Outgoing) {
+    if (item.state === 'unknown') return lookup(item)
+    if (item.state !== 'failed') return
+    item.state = 'waiting'
+    item.error = undefined
+    await sendNext(item.sid)
+  }
+
+  function dismiss(item: Outgoing) {
+    if (item.state === 'failed' || item.state === 'unknown') release(item, item.target)
+  }
+
+  function forgetSession(sid: string) {
+    creating.delete(sid)
+    outbox.value = outbox.value.filter(item => item.sid !== sid)
+    if (sessionId.value === sid) reset()
+  }
+
+  async function resolveInput(receipt: InputReceipt, action: 'continue' | 'discard') {
+    const id = receipt.client_message_id
+    const sid = receipt.session_id
+    if (sid !== sessionId.value || inputAction.value || pending.value || busy.value ||
+        outgoing.value.length || syncFailed.value) return
+    inputAction.value = id
+    try {
+      if (action === 'continue') {
+        await consume(sid, emit => api.continueInput(sid, id, emit))
+      } else {
+        const updated = await api.discardInput(sid, id)
+        if (sid === sessionId.value) handle({ event: 'input.received', data: updated })
+      }
+    } catch (error) {
+      toast.error(error instanceof ApiError ? error.message : '操作失败，请核对待处理消息')
+      await sync(sid)
+    } finally {
+      if (inputAction.value === id) inputAction.value = null
+    }
   }
 
   async function confirm(choice: 'once' | 'session' | 'reject') {
     const p = pending.value
     const id = sessionId.value
-    if (!p || !id) return
+    if (!p || !id || outgoing.value.length || syncFailed.value) return
     pending.value = null
     activeRunId.value = p.run_id
-    await consume(id, api.confirm(p.run_id, p.tool_call_id, choice, handlerFor(id)))
+    await consume(id, emit => api.confirm(p.run_id, p.tool_call_id, choice, emit))
   }
 
   async function cancel() {
-    if (!activeRunId.value) return
-    await api.cancelRun(activeRunId.value)
+    const id = activeRunId.value
+    if (!id || cancelling === id) return
+    cancelling = id
+    try {
+      if ((await api.cancelRun(id)).cancelled) return
+    } catch {
+      toast.error('无法确认任务已停止，请重新核对')
+    }
+    if (cancelling === id) cancelling = null
+    if (sessionId.value && activeRunId.value === id) await sync(sessionId.value)
   }
 
   async function setFeedback(messageId: string, feedback: MessageFeedback | null) {
@@ -221,10 +440,17 @@ export const useChatStore = defineStore('chat', () => {
     activeRunId,
     permissionMode,
     loading,
+    syncFailed,
     busy,
     reset,
     open,
-    ensureSession,
+    outgoing,
+    pendingInputs,
+    inputAction,
+    resolveInput,
+    retry,
+    dismiss,
+    forgetSession,
     send,
     confirm,
     cancel,

@@ -65,10 +65,8 @@ async function removeSession(id: string) {
   pendingDelete.value = null
   try {
     await sessions.remove(id)
-    if (chat.sessionId === id) {
-      chat.reset()
-      router.push('/')
-    }
+    chat.forgetSession(id)
+    if (route.params.id === id) router.push('/')
   } catch {
     toast.error('删除失败')
   }

@@ -1,0 +1,37 @@
+import { readFile } from 'node:fs/promises'
+import { acceptHMRUpdate, defineStore } from 'pinia'
+import ts from 'typescript'
+import { computed, ref } from 'vue'
+
+export const source = await readFile(new URL('../src/stores/chat.ts', import.meta.url), 'utf8')
+
+// 使用真实 Pinia，按用例替换网络和追踪依赖。
+export function loadStore(code, hot, overrides = {}) {
+  const dependencies = {
+    acceptHMRUpdate,
+    defineStore,
+    computed,
+    ref,
+    hot,
+    toast: { error() {} },
+    api: {
+      async updateMessageFeedback(messageId, feedback) {
+        return { message_id: messageId, feedback }
+      },
+    },
+    ApiError: class extends Error {},
+    useSessionsStore: () => ({}),
+    useTraceStore: () => ({}),
+    ...overrides,
+  }
+  const prepared = code
+    .replace(/^import .*\n/gm, '')
+    .replace('export const useChatStore', 'const useChatStore')
+    .replaceAll('import.meta.hot', 'hot')
+  const compiled = ts.transpileModule(prepared, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+  }).outputText
+  return new Function(...Object.keys(dependencies), `${compiled}\nreturn useChatStore;`)(
+    ...Object.values(dependencies),
+  )
+}

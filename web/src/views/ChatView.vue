@@ -25,7 +25,7 @@ import TraceDrawer from '@/components/TraceDrawer.vue'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { formatCost, formatTokens, STOP_REASON_LABELS } from '@/lib/format'
-import type { AgentConfig, Message, ProviderInfo, Run, ToolInfo } from '@/lib/types'
+import type { AgentConfig, Attachment, Message, ProviderInfo, Run, ToolInfo } from '@/lib/types'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
 
@@ -107,9 +107,11 @@ const isEmpty = computed(() => !sessionId.value && chat.messages.length === 0)
 watch(
   sessionId,
   (id) => {
+    input.value = ''
+    previewPrompt.value = ''
     traceRunId.value = null
     if (id) chat.open(id)
-    else if (!chat.busy) chat.reset()
+    else chat.reset()
   },
   { immediate: true },
 )
@@ -180,7 +182,7 @@ async function patchConfig(partial: Partial<AgentConfig>) {
 interface RunGroup {
   key: string
   run: Run | undefined
-  user: Message
+  users: Message[]
   assistant: Message[]
 }
 
@@ -201,7 +203,9 @@ const groups = computed<RunGroup[]>(() => {
   const out: RunGroup[] = []
   for (const m of chat.messages) {
     if (m.role === 'user') {
-      out.push({ key: m.id, run: m.run_id ? chat.runsById[m.run_id] : undefined, user: m, assistant: [] })
+      const last = out.at(-1)
+      if (last && m.run_id && last.users[0]?.run_id === m.run_id) last.users.push(m)
+      else out.push({ key: m.id, run: m.run_id ? chat.runsById[m.run_id] : undefined, users: [m], assistant: [] })
     } else if (m.role === 'assistant') {
       out.at(-1)?.assistant.push(m)
     }
@@ -235,18 +239,15 @@ function skillTitle(name: string) {
   return catalogSkills.value.find((skill) => skill.name === name)?.title ?? name
 }
 
-async function submit(text: string, files: File[] = [], skills: string[] = []) {
+async function submit(text: string, files: (File | Attachment)[] = [], skills: string[] = []) {
   if (!modelReady.value) {
     router.push('/settings/model')
     return
   }
   stickToBottom.value = true
-  if (!sessionId.value) {
-    const id = await chat.ensureSession()
-    router.replace(`/c/${id}`)
-    sessions.refresh()
-  }
-  await chat.send(text, files, skills)
+  const sending = chat.send(text, files, skills)
+  if (!sessionId.value && chat.sessionId) router.replace(`/c/${chat.sessionId}`)
+  await sending
 }
 
 function previewProbe(prompt: string) {
@@ -265,7 +266,8 @@ function useProbe(prompt: string) {
 }
 
 watch(
-  () => [chat.messages.length, chat.draft?.text.length, chat.thinking?.text.length, chat.pending?.tool_call_id],
+  () => [chat.messages.length, chat.pendingInputs.length, chat.outgoing.length,
+    chat.draft?.text.length, chat.thinking?.text.length, chat.pending?.tool_call_id],
   async () => {
     if (!stickToBottom.value) return
     await nextTick()
@@ -341,10 +343,11 @@ watch(
         <p v-if="chat.loading" class="text-center text-sm text-muted-foreground">加载中…</p>
 
         <section v-for="g in groups" :key="g.key" class="space-y-4">
-          <div class="flex flex-col items-end gap-1">
+          <div v-for="(user, index) in g.users" :key="user.id" class="flex flex-col items-end gap-1">
+            <span v-if="index" class="text-xs text-muted-foreground">已加入本轮的补充要求</span>
             <div class="max-w-[80%] rounded-2xl bg-muted px-4 py-2.5 text-[14px] leading-6">
-              <div v-if="g.user.attachments?.length" class="mb-2 flex flex-wrap gap-2">
-                <template v-for="file in g.user.attachments" :key="file.path">
+              <div v-if="user.attachments?.length" class="mb-2 flex flex-wrap gap-2">
+                <template v-for="file in user.attachments" :key="file.path">
                   <a v-if="file.kind === 'image'" :href="file.url" target="_blank" class="block">
                     <img :src="file.url" :alt="file.name" class="max-h-40 max-w-full rounded-lg" />
                   </a>
@@ -357,18 +360,18 @@ watch(
                   </a>
                 </template>
               </div>
-              <div v-if="g.user.skill_names?.length" class="mb-1.5 flex flex-wrap gap-1">
+              <div v-if="user.skill_names?.length" class="mb-1.5 flex flex-wrap gap-1">
                 <span
-                  v-for="name in g.user.skill_names"
+                  v-for="name in user.skill_names"
                   :key="name"
                   class="rounded-md bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground"
                 >
                   {{ skillTitle(name) }}
                 </span>
               </div>
-              <p v-if="g.user.content" class="whitespace-pre-wrap">{{ g.user.content }}</p>
+              <p v-if="user.content" class="whitespace-pre-wrap">{{ user.content }}</p>
             </div>
-            <MessageActions v-if="g.user.content" :message="g.user" />
+            <MessageActions v-if="user.content" :message="user" />
           </div>
 
           <div class="space-y-4">
@@ -433,7 +436,7 @@ watch(
               <ConfirmationCard
                 v-if="chat.pending && chat.pending.run_id === g.run?.id"
                 :pending="chat.pending"
-                :disabled="chat.busy"
+                :disabled="chat.busy || !!chat.outgoing.length || chat.syncFailed"
                 @decide="chat.confirm"
               />
 
@@ -443,12 +446,12 @@ watch(
               >
                 <p class="min-w-0 flex-1">{{ g.run.error }}</p>
                 <button
-                  v-if="g.user.content"
+                  v-if="g.users.length === 1 && g.users[0]"
                   type="button"
                   class="font-medium text-foreground underline-offset-4 hover:underline"
-                  @click="submit(g.user.content)"
+                  @click="submit(g.users[0].content, g.users[0].attachments ?? [], g.users[0].skill_names ?? [])"
                 >
-                  重试
+                  重新执行
                 </button>
               </div>
 
@@ -467,11 +470,49 @@ watch(
             </div>
           </div>
         </section>
+        <section v-if="chat.pendingInputs.length || chat.outgoing.length" aria-label="消息发送状态" aria-live="polite" class="space-y-3">
+          <div v-for="item in chat.pendingInputs" :key="item.client_message_id" class="ml-auto max-w-[85%] rounded-xl border px-4 py-3 text-sm">
+            <p v-if="item.content" class="whitespace-pre-wrap wrap-anywhere">{{ item.content }}</p>
+            <div class="flex flex-wrap gap-2 text-xs text-muted-foreground">
+              <a v-for="file in item.attachments" :key="file.path" :href="file.url" class="max-w-full underline"><FileName :name="file.name" /></a>
+              <span v-for="skill in item.skill_names" :key="skill">{{ skillTitle(skill) }}</span>
+            </div>
+            <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span>{{ item.awaiting_response ? '已保存，尚未收到模型回应' : '已保存，待处理' }}</span>
+              <template v-if="!chat.busy && !chat.pending">
+                <Button size="sm" variant="outline" :disabled="!!chat.inputAction || !!chat.outgoing.length || chat.syncFailed" @click="chat.resolveInput(item, 'continue')">继续处理</Button>
+                <Button size="sm" variant="ghost" :disabled="!!chat.inputAction || !!chat.outgoing.length || chat.syncFailed" @click="chat.resolveInput(item, 'discard')">放弃</Button>
+              </template>
+            </div>
+          </div>
+          <div v-for="item in chat.outgoing" :key="item.id" class="ml-auto max-w-[85%] rounded-xl bg-muted px-4 py-3 text-sm">
+            <p v-if="item.text" class="whitespace-pre-wrap wrap-anywhere">{{ item.text }}</p>
+            <div class="flex flex-wrap gap-2 text-xs text-muted-foreground">
+              <span v-for="(file, index) in item.files" :key="index" class="max-w-full"><FileName :name="file.name" /></span>
+              <span v-for="skill in item.skills" :key="skill">{{ skillTitle(skill) }}</span>
+            </div>
+            <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span v-if="item.state === 'waiting'">等上一条确认后发送</span>
+              <span v-else-if="item.state === 'sending'">发送中…</span>
+              <span v-else-if="item.state === 'checking'">正在核对收件状态…</span>
+              <template v-else>
+                <span class="text-destructive">{{ item.error }}</span>
+                <Button size="sm" variant="outline" @click="chat.retry(item)">{{ item.state === 'unknown' ? '核对状态' : '重试发送' }}</Button>
+                <Button size="sm" variant="ghost" @click="chat.dismiss(item)">移除本地副本</Button>
+              </template>
+            </div>
+          </div>
+          <p v-if="chat.outgoing.length" class="text-right text-xs text-muted-foreground">未确认的内容仅在本页保留，请勿刷新或关闭。</p>
+        </section>
       </div>
     </div>
 
     <div class="mx-auto w-full max-w-[40em] px-6 pb-5">
       <ModelSetupNotice v-if="sessions.llmConfigured === false" class="mb-4" />
+      <div v-if="sessionId && chat.syncFailed" role="status" class="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
+        暂时无法核对会话状态
+        <Button size="sm" variant="outline" :disabled="chat.loading" @click="chat.open(sessionId)">重新加载</Button>
+      </div>
       <div v-if="chat.sessionId === sessionId && chat.outputs.length" class="mb-2 flex flex-wrap gap-2">
         <a
           v-for="file in chat.outputs"
@@ -483,9 +524,10 @@ watch(
         </a>
       </div>
       <Composer
+        :key="sessionId ?? 'new'"
         v-model="input"
         :busy="chat.busy"
-        :disabled="!modelReady"
+        :disabled="!modelReady || chat.loading || !!chat.inputAction || chat.syncFailed"
         :model="agentConfig?.model"
         :models="models"
         :effort="agentConfig?.thinking_effort"

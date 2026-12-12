@@ -13,11 +13,14 @@ from fastapi.responses import FileResponse, StreamingResponse
 from openai import APIConnectionError, APIStatusError
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_api.agent.context import serialize_message
+from agent_api.agent.inbox import find_input, receipt_detail, serialize_receipt
 from agent_api.agent.runs import (
     EventStream,
+    InputError,
     RunConflict,
     RunManager,
     RunNotFound,
@@ -34,9 +37,18 @@ from agent_api.llm.providers import (
     reasoning_params,
     resolve_credentials,
 )
-from agent_api.models import AgentConfig, ChatSession, Message, Run, ScheduledTask, Step, utcnow
+from agent_api.models import (
+    AgentConfig,
+    ChatSession,
+    InputReceipt,
+    Message,
+    Run,
+    ScheduledTask,
+    Step,
+    utcnow,
+)
 from agent_api.schedules import EFFORTS, REPEATS, apply_schedule, serialize_task
-from agent_api.skills import builtin_names, find_in_catalog, load_catalog, resolve_catalog
+from agent_api.skills import builtin_names, load_catalog, resolve_catalog
 from agent_api.skills.importer import SkillImportError, import_skill_zip
 from agent_api.tools import ToolRegistry
 from agent_api.tracing import serialize_run, serialize_step
@@ -116,11 +128,21 @@ async def list_sessions(db: DbSession) -> list[dict[str, Any]]:
     return [_serialize_session(s) for s in rows]
 
 
+class CreateSession(BaseModel):
+    client_session_id: uuid.UUID | None = None
+
+
 @router.post("/sessions", status_code=201)
-async def create_session(db: DbSession) -> dict[str, Any]:
-    session = ChatSession()
+async def create_session(db: DbSession, body: CreateSession | None = None) -> dict[str, Any]:
+    sid = body.client_session_id if body else None
+    session = ChatSession(id=sid or uuid.uuid4())
     db.add(session)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        if sid is None or (session := await db.get(ChatSession, sid)) is None:
+            raise
     return _serialize_session(session)
 
 
@@ -129,9 +151,7 @@ async def get_session_detail(session_id: uuid.UUID, db: DbSession) -> dict[str, 
     session = await db.get(ChatSession, session_id)
     if session is None:
         raise HTTPException(404, "会话不存在")
-    messages = await db.scalars(
-        select(Message).where(Message.session_id == session_id).order_by(Message.seq)
-    )
+    # 先查运行状态。若任务在读取历史时结束，客户端仍会再同步一次。
     runs = list(
         await db.scalars(select(Run).where(Run.session_id == session_id).order_by(Run.started_at))
     )
@@ -145,9 +165,26 @@ async def get_session_detail(session_id: uuid.UUID, db: DbSession) -> dict[str, 
         )
         if step is not None:
             pending = {**(step.input or {}), "step_id": str(step.id)}
+    # 先查收件箱，后查消息。两次查询之间刚转正的消息只显示一次。
+    pending_inputs = list(await db.scalars(
+        select(InputReceipt).where(
+            InputReceipt.session_id == session_id,
+            InputReceipt.state.in_(InputReceipt.PENDING_STATES),
+        ).order_by(InputReceipt.id)
+    ))
+    messages = (await db.execute(
+        select(Message, InputReceipt.client_message_id)
+        .outerjoin(InputReceipt, InputReceipt.message_id == Message.id)
+        .where(Message.session_id == session_id).order_by(Message.seq)
+    )).all()
+    linked = {client_id for _, client_id in messages if client_id}
     return {
         "session": _serialize_session(session),
-        "messages": [serialize_message(m) for m in messages],
+        "messages": [serialize_message(m, client_id) for m, client_id in messages],
+        "pending_inputs": [
+            serialize_receipt(item) for item in pending_inputs
+            if item.client_message_id not in linked
+        ],
         "runs": [serialize_run(r) for r in runs],
         "pending_confirmation": pending,
     }
@@ -155,16 +192,17 @@ async def get_session_detail(session_id: uuid.UUID, db: DbSession) -> dict[str, 
 
 @router.delete("/sessions/{session_id}", status_code=204)
 async def delete_session(session_id: uuid.UUID, db: DbSession, request: Request) -> None:
-    await request.app.state.runs.stop_session(session_id)
-    run_ids = select(Run.id).where(Run.session_id == session_id)
-    await db.execute(delete(Step).where(Step.run_id.in_(run_ids)))
-    await db.execute(delete(Run).where(Run.session_id == session_id))
-    await db.execute(delete(Message).where(Message.session_id == session_id))
-    await db.execute(delete(ChatSession).where(ChatSession.id == session_id))
-    await db.commit()
-    root = getattr(request.app.state, "workspace_root", None)
-    if root is not None:
-        shutil.rmtree(Path(root) / ".valet" / "sessions" / str(session_id), ignore_errors=True)
+    async with request.app.state.runs.deleting_session(session_id):
+        run_ids = select(Run.id).where(Run.session_id == session_id)
+        await db.execute(delete(InputReceipt).where(InputReceipt.session_id == session_id))
+        await db.execute(delete(Step).where(Step.run_id.in_(run_ids)))
+        await db.execute(delete(Run).where(Run.session_id == session_id))
+        await db.execute(delete(Message).where(Message.session_id == session_id))
+        await db.execute(delete(ChatSession).where(ChatSession.id == session_id))
+        await db.commit()
+        root = getattr(request.app.state, "workspace_root", None)
+        if root is not None:
+            shutil.rmtree(Path(root) / ".valet" / "sessions" / str(session_id), ignore_errors=True)
 
 
 class MessageFeedbackBody(BaseModel):
@@ -211,6 +249,8 @@ class IncomingAttachment(BaseModel):
 
 
 class SendMessage(BaseModel):
+    client_message_id: uuid.UUID | None = None
+    target_run_id: uuid.UUID | None = None
     content: str = Field("", max_length=8000)
     attachments: list[IncomingAttachment] = Field(default_factory=list, max_length=4)
     skills: list[str] = Field(default_factory=list, max_length=8)
@@ -257,22 +297,6 @@ async def _write_installed(db: AsyncSession, names: list[str]) -> None:
     row.data = data
     row.updated_at = utcnow()
     await db.commit()
-
-
-def _selected_skills(request: Request, names: list[str], installed: set[str]) -> list[str]:
-    builtin = getattr(request.app.state, "skills_dir", None)
-    user = getattr(request.app.state, "user_skills_dir", None)
-    chosen: list[str] = []
-    for name in names:
-        if name in chosen:
-            continue
-        skill = find_in_catalog(builtin, user, name)
-        if skill is None:
-            raise HTTPException(422, f"没有名为 {name} 的技能")
-        if not skill.is_available(installed):
-            raise HTTPException(422, f"技能 {name} 还没有安装")
-        chosen.append(name)
-    return chosen
 
 
 def _skill_brief(skill, installed: set[str]) -> dict[str, Any]:
@@ -378,30 +402,56 @@ async def send_message(
     session_id: uuid.UUID,
     body: SendMessage,
     manager: Manager,
-    request: Request,
-    db: DbSession,
 ):
     try:
         result = await manager.start(
             session_id,
             body.content,
             [item.model_dump() for item in body.attachments],
-            _selected_skills(
-                request,
-                body.skills,
-                set(await _installed_names(db, [skill.name for skill in _catalog(request)])),
-            ),
+            body.skills,
             permission_mode=body.permission_mode,
+            client_message_id=body.client_message_id,
+            target_run_id=body.target_run_id,
         )
     except RunNotFound as e:
         raise HTTPException(404, str(e)) from e
     except RunConflict as e:
         raise HTTPException(409, str(e)) from e
-    except AttachmentError as e:
+    except (AttachmentError, InputError) as e:
         raise HTTPException(422, str(e)) from e
     if isinstance(result, EventStream):
         return _sse(result)
     return result
+
+
+@router.get("/sessions/{session_id}/inputs/{client_message_id}")
+async def get_input(
+    session_id: uuid.UUID, client_message_id: uuid.UUID, db: DbSession,
+) -> dict[str, Any]:
+    item = await find_input(db, session_id, client_message_id)
+    if item is None:
+        raise HTTPException(404, "尚未找到这条消息的接收记录")
+    return await receipt_detail(db, item)
+
+
+@router.post("/sessions/{session_id}/inputs/{client_message_id}/{action}")
+async def resolve_input(
+    session_id: uuid.UUID,
+    client_message_id: uuid.UUID,
+    action: Literal["continue", "discard"],
+    manager: Manager,
+):
+    try:
+        result = await manager.resolve_input(
+            session_id, client_message_id, discard=action == "discard"
+        )
+    except RunNotFound as e:
+        raise HTTPException(404, str(e)) from e
+    except RunConflict as e:
+        raise HTTPException(409, str(e)) from e
+    except InputError as e:
+        raise HTTPException(422, str(e)) from e
+    return _sse(result) if isinstance(result, EventStream) else result
 
 
 def _workspace(request: Request, session_id: uuid.UUID) -> Workspace:
@@ -409,6 +459,20 @@ def _workspace(request: Request, session_id: uuid.UUID) -> Workspace:
     if root is None:
         raise HTTPException(404, "没有文件目录")
     return Workspace.open(Path(root), session_id)
+
+
+async def _accepted_uploads(db: AsyncSession, session_id: uuid.UUID) -> set[str]:
+    # 磁盘写入早于数据库提交。只展示已收件的文件，同时兼容没有收件记录的旧会话。
+    pending = await db.scalars(select(InputReceipt.attachments).where(
+        InputReceipt.session_id == session_id, InputReceipt.state.in_(InputReceipt.PENDING_STATES)
+    ))
+    saved = await db.scalars(select(Message.attachments).where(
+        Message.session_id == session_id, Message.role == "user"
+    ))
+    return {
+        item[key] for batches in (pending, saved) for batch in batches for item in batch or []
+        for key in ("path", "text_path") if item.get(key)
+    }
 
 
 @router.get("/sessions/{session_id}/files")
@@ -420,6 +484,7 @@ async def list_session_files(
     workspace = _workspace(request, session_id)
     if not workspace.root.exists():
         return {"files": []}
+    uploads = await _accepted_uploads(db, session_id)
     files: list[dict[str, Any]] = []
     for zone in ("uploads", "workspace", "outputs"):
         try:
@@ -427,6 +492,8 @@ async def list_session_files(
         except WorkspaceError:
             continue
         for entry in entries:
+            if zone == "uploads" and entry["path"] not in uploads:
+                continue
             if entry["kind"] == "file":
                 files.append({**entry, "zone": zone})
     return {"files": files}
@@ -445,6 +512,10 @@ async def download_session_file(
         raise HTTPException(404, str(e)) from e
     if located.denied or located.outside or not located.path.is_file():
         raise HTTPException(404, "文件不存在")
+    if located.path.is_relative_to(workspace.uploads):
+        upload = "/uploads/" + located.path.relative_to(workspace.uploads).as_posix()
+        if upload not in await _accepted_uploads(db, session_id):
+            raise HTTPException(404, "附件不存在")
     return FileResponse(located.path, filename=located.path.name)
 
 

@@ -1,42 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { acceptHMRUpdate, createPinia, defineStore, setActivePinia } from 'pinia'
-import ts from 'typescript'
-import { computed, ref } from 'vue'
-
-const source = await readFile(new URL('../src/stores/chat.ts', import.meta.url), 'utf8')
-
-// 使用真实 Pinia，按用例替换网络和追踪依赖。
-function loadStore(code, hot, overrides = {}) {
-  const dependencies = {
-    acceptHMRUpdate,
-    defineStore,
-    computed,
-    ref,
-    hot,
-    toast: { error() {} },
-    api: {
-      async updateMessageFeedback(messageId, feedback) {
-        return { message_id: messageId, feedback }
-      },
-    },
-    ApiError: class extends Error {},
-    useSessionsStore: () => ({}),
-    useTraceStore: () => ({}),
-    ...overrides,
-  }
-  const prepared = code
-    .replace(/^import .*\n/gm, '')
-    .replace('export const useChatStore', 'const useChatStore')
-    .replaceAll('import.meta.hot', 'hot')
-  const compiled = ts.transpileModule(prepared, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-  }).outputText
-  return new Function(...Object.keys(dependencies), `${compiled}\nreturn useChatStore;`)(
-    ...Object.values(dependencies),
-  )
-}
+import { createPinia, setActivePinia } from 'pinia'
+import { loadStore, source } from './chat-harness.mjs'
 
 test('热更新新增反馈方法时，已打开的对话保留消息且能点赞', async () => {
   setActivePinia(createPinia())
@@ -83,7 +48,7 @@ for (const switchAway of [false, true]) {
           fileRequests.push(id)
           return { files: [{ zone: 'outputs', name: id + '.txt' }] }
         },
-        async createSession() { return { id: 'first' } },
+        async createSession(id) { run.session_id = id; return { id } },
         async getSession(id) {
           return { session: { id }, messages: [{ id: 'other' }], runs: [], pending_confirmation: null }
         },
@@ -100,7 +65,7 @@ for (const switchAway of [false, true]) {
 
     await chat.send('你好')
     assert.deepEqual(recorded, [['r1', 'running'], ['s1', 'running'], ['s1', 'ok'], ['r1', 'completed']])
-    assert.equal(chat.sessionId, switchAway ? 'second' : 'first')
+    assert.equal(chat.sessionId, switchAway ? 'second' : run.session_id)
     assert.deepEqual(fileRequests, [chat.sessionId])
     assert.equal(chat.outputs[0].name, chat.sessionId + '.txt')
     assert.deepEqual(chat.messages.map((m) => m.id), switchAway ? ['other'] : ['user', 'reply'])

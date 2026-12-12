@@ -3,9 +3,12 @@
 import base64
 import html
 import io
+import os
 import re
 import uuid
 import zipfile
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -51,8 +54,8 @@ def resolve_upload_dir(settings: Settings) -> Path:
 
 
 def _safe_name(name: str) -> str:
-    base = Path(name).name.replace("\x00", "").strip()
-    return base[:200] or "file"
+    base = Path(name.replace("\\", "/")).name.replace("\x00", "").strip()
+    return "file" if base in {"", ".", ".."} else base[:200]
 
 
 def sniff_image(data: bytes) -> str | None:
@@ -102,27 +105,13 @@ def _looks_textual(name: str, media_type: str) -> bool:
     return Path(name).suffix.lower() in TEXT_EXTENSIONS
 
 
-def _unique_name(directory: Path, name: str) -> str:
-    candidate = _safe_name(name)
-    if not (directory / candidate).exists():
-        return candidate
-    stem = Path(candidate).stem
-    suffix = Path(candidate).suffix
-    number = 2
-    while (directory / f"{stem}-{number}{suffix}").exists():
-        number += 1
-    return f"{stem}-{number}{suffix}"
-
-
-def save_attachment(
-    workspace: Workspace,
+def _prepare_attachment(
     *,
     name: str,
     media_type: str,
     data_base64: str,
     allow_images: bool,
-) -> dict[str, Any]:
-    """把上传文件放进 /uploads。文档另存一份可 read_file 的文本。"""
+) -> tuple[dict[str, Any], bytes, bytes | None]:
     if len(data_base64) > 12_000_000:
         raise AttachmentError("单个文件不能超过 8 MB")
     try:
@@ -161,22 +150,76 @@ def save_attachment(
             kind = "text"
             excerpt = _clip(excerpt)
 
+    record = {"name": safe_name, "media_type": declared, "size": len(data), "kind": kind}
+    text = excerpt.encode("utf-8") if excerpt and not _looks_textual(safe_name, declared) else None
+    return record, data, text
+
+
+def _remove_created(path: Path, created: os.stat_result) -> None:
+    try:
+        if os.path.samestat(path.lstat(), created):
+            path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _publish(uploads: Path, name: str, data: bytes, rollback: ExitStack) -> str:
+    base = Path(name)
+    number = 1
+    while True:
+        suffix = (f"-{number}" if number > 1 else "") + base.suffix
+        path = uploads / (base.stem[: max(1, 200 - len(suffix))] + suffix)
+        try:
+            handle = path.open("xb")
+        except FileExistsError:
+            number += 1
+            continue
+        with handle:
+            rollback.callback(_remove_created, path, os.fstat(handle.fileno()))
+            handle.write(data)
+        return path.name
+
+
+@contextmanager
+def staged_attachments(
+    workspace: Workspace | None, attachments: list[dict[str, str]], *, allow_images: bool
+) -> Iterator[list[dict[str, Any]]]:
+    """整批先在内存中校验（接口最多 4 个附件）。调用方应在 with 内提交数据库。"""
+    if not attachments:
+        yield []
+        return
+    if workspace is None:
+        raise AttachmentError("服务没有配置文件目录")
     uploads = workspace.uploads
+    if uploads.resolve() != uploads:
+        raise AttachmentError("上传目录不能使用符号链接")
+    prepared = [_prepare_attachment(**item, allow_images=allow_images) for item in attachments]
     uploads.mkdir(parents=True, exist_ok=True)
-    stored_name = _unique_name(uploads, safe_name)
-    (uploads / stored_name).write_bytes(data)
-    record: dict[str, Any] = {
-        "name": stored_name,
-        "media_type": declared or "application/octet-stream",
-        "size": len(data),
-        "kind": kind,
-        "path": f"/uploads/{stored_name}",
-    }
-    if excerpt and not _looks_textual(stored_name, declared):
-        text_name = _unique_name(uploads, f"{stored_name}.txt")
-        (uploads / text_name).write_text(excerpt, encoding="utf-8")
-        record["text_path"] = f"/uploads/{text_name}"
-    return record
+    records = []
+    with ExitStack() as rollback:
+        for record, data, text in prepared:
+            name = _publish(uploads, record["name"], data, rollback)
+            record.update(name=name, path=f"/uploads/{name}")
+            if text is not None:
+                extracted = _publish(uploads, f"{name}.txt", text, rollback)
+                record["text_path"] = f"/uploads/{extracted}"
+            records.append(record)
+        yield records
+        rollback.pop_all()
+
+
+def save_attachment(
+    workspace: Workspace,
+    *,
+    name: str,
+    media_type: str,
+    data_base64: str,
+    allow_images: bool,
+) -> dict[str, Any]:
+    """单附件调用沿用同一套校验与写入流程。"""
+    item = {"name": name, "media_type": media_type, "data_base64": data_base64}
+    with staged_attachments(workspace, [item], allow_images=allow_images) as records:
+        return records[0]
 
 
 def public_attachment(item: dict[str, Any], session_id: str) -> dict[str, Any]:

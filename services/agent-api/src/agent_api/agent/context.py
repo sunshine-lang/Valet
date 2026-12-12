@@ -1,4 +1,5 @@
 import json
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,8 +17,9 @@ CONTEXT_CHAR_BUDGET = 24_000
 PRUNE_NOTE = "部分对话历史已省略。请根据保留的消息继续处理当前任务。"
 
 
-def serialize_message(m: Message) -> dict[str, Any]:
+def serialize_message(m: Message, client_message_id: uuid.UUID | None = None) -> dict[str, Any]:
     return {
+        **({"client_message_id": str(client_message_id)} if client_message_id else {}),
         "id": str(m.id),
         "session_id": str(m.session_id),
         "run_id": str(m.run_id) if m.run_id else None,
@@ -94,6 +96,13 @@ def select_history(
     current_user = next((i for i in range(last, -1, -1) if blocks[i][0].role == "user"), None)
     if current_user is not None:
         keep.add(current_user)
+        # 本批接收的连续用户要求必须一起送达，即使超过旧历史的字符预算。
+        while current_user > 0:
+            previous = blocks[current_user - 1][0]
+            if previous.role != "user" or previous.run_id != blocks[current_user][0].run_id:
+                break
+            current_user -= 1
+            keep.add(current_user)
         for i in range(last, current_user, -1):
             block = blocks[i]
             calls = block[0].tool_calls

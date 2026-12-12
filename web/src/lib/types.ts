@@ -54,6 +54,7 @@ export interface MessageFeedback {
 
 export interface Message {
   id: string
+  client_message_id?: string | null
   session_id: string
   run_id: string | null
   seq: number
@@ -67,6 +68,23 @@ export interface Message {
   skill_names: string[] | null
   feedback: MessageFeedback | null
   created_at: string
+}
+
+export interface InputReceipt {
+  accepted: true
+  awaiting_response: boolean
+  original_run_id: string
+  client_message_id: string
+  session_id: string
+  run_id: string
+  state: 'pending' | 'submitted' | 'discarded'
+  content: string
+  attachments: Attachment[]
+  skill_names: string[]
+  created_at: string
+  message_id: string | null
+  user_message?: Message | null
+  queued: boolean
 }
 
 export interface AgentConfig {
@@ -151,6 +169,7 @@ export interface SessionDetail {
   messages: Message[]
   runs: Run[]
   pending_confirmation: PendingConfirmation | null
+  pending_inputs: InputReceipt[]
 }
 
 export interface SkillInfo {
@@ -225,6 +244,7 @@ export interface Usage {
 }
 
 export type StreamEvent =
+  | { event: 'input.received'; data: InputReceipt }
   | { event: 'run.started'; data: { run: Run; user_message: Message } }
   | { event: 'run.resumed'; data: { run: Run } }
   | { event: 'run.finished'; data: Run }

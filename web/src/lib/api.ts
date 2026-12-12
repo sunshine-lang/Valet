@@ -1,6 +1,7 @@
 import type {
   AgentConfig,
   ChatSession,
+  InputReceipt,
   MessageFeedback,
   ProviderInfo,
   Run,
@@ -60,7 +61,8 @@ async function streamEvents(
   const type = res.headers.get('content-type') ?? ''
   if (type.includes('application/json')) {
     const body = await res.json()
-    if (body.user_message) onEvent({ event: 'message.completed', data: body.user_message })
+    if (body.accepted && body.client_message_id) onEvent({ event: 'input.received', data: body })
+    else if (body.user_message) onEvent({ event: 'message.completed', data: body.user_message })
     return
   }
   if (!res.body) throw new ApiError(res.status, await errorMessage(res))
@@ -97,7 +99,9 @@ export const api = {
   }>('/api/health'),
 
   listSessions: () => request<ChatSession[]>('/api/sessions'),
-  createSession: () => request<ChatSession>('/api/sessions', { method: 'POST' }),
+  createSession: (clientSessionId: string) => request<ChatSession>('/api/sessions', {
+    method: 'POST', body: JSON.stringify({ client_session_id: clientSessionId }),
+  }),
   getSession: (id: string) => request<SessionDetail>(`/api/sessions/${id}`),
   deleteSession: (id: string) => request<void>(`/api/sessions/${id}`, { method: 'DELETE' }),
   updateMessageFeedback: (messageId: string, feedback: MessageFeedback | null) =>
@@ -106,6 +110,12 @@ export const api = {
       { method: 'PUT', body: JSON.stringify(feedback ?? { rating: null }) },
     ),
 
+  getInput: (sessionId: string, id: string) =>
+    request<InputReceipt>(`/api/sessions/${sessionId}/inputs/${id}`),
+  continueInput: (sessionId: string, id: string, onEvent: (e: StreamEvent) => void) =>
+    streamEvents(`/api/sessions/${sessionId}/inputs/${id}/continue`, {}, onEvent),
+  discardInput: (sessionId: string, id: string) =>
+    request<InputReceipt>(`/api/sessions/${sessionId}/inputs/${id}/discard`, { method: 'POST' }),
   sendMessage: (
     sessionId: string,
     content: string,
@@ -113,10 +123,13 @@ export const api = {
     skills: string[],
     permissionMode: 'ask' | 'assist' | 'full',
     onEvent: (e: StreamEvent) => void,
+    clientMessageId: string,
+    targetRunId: string | null,
   ) =>
     streamEvents(
       `/api/sessions/${sessionId}/messages`,
-      { content, attachments, skills, permission_mode: permissionMode },
+      { content, attachments, skills, permission_mode: permissionMode,
+        client_message_id: clientMessageId, target_run_id: targetRunId },
       onEvent,
     ),
   listSkills: () => request<{ skills: SkillInfo[] }>('/api/skills'),
@@ -136,6 +149,11 @@ export const api = {
     }),
   listFiles: (sessionId: string) =>
     request<{ files: WorkspaceFile[] }>(`/api/sessions/${sessionId}/files`),
+  readAttachment: async (sessionId: string, path: string) => {
+    const res = await fetch(`/api/sessions/${sessionId}/files/content?path=${encodeURIComponent(path)}`)
+    if (!res.ok) throw new ApiError(res.status, await errorMessage(res))
+    return res.arrayBuffer()
+  },
   confirm: (
     runId: string,
     toolCallId: string,

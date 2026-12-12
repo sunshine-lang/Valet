@@ -22,12 +22,13 @@ from agent_api.agent.context import (
     to_llm_messages,
 )
 from agent_api.agent.guardrails import Guardrails
+from agent_api.agent.inbox import as_user_message, stricter_mode, submit_inputs
 from agent_api.agent.settings import AgentSettings
 from agent_api.config import Settings, get_settings
 from agent_api.db import Database
 from agent_api.llm import LLMClient, LLMRequest, LLMResult, TextDelta, ThinkingDelta, estimate_cost
 from agent_api.llm.providers import require_credentials, resolve_credentials
-from agent_api.models import AgentConfig, ChatSession, Message, Run, Step
+from agent_api.models import AgentConfig, ChatSession, InputReceipt, Message, Run, Step
 from agent_api.skills import Skill, load_catalog, resolve_catalog
 from agent_api.tools import ToolContext, ToolError, ToolRegistry
 from agent_api.tools.files import FILE_GUIDE, FILE_TOOL_NAMES
@@ -67,11 +68,19 @@ def _skill_note(installed: list[Skill], history: list[Message]) -> str:
 
 
 def _selected_skills(installed: list[Skill], history: list[Message]) -> list[Skill]:
-    last_user = next((item for item in reversed(history) if item.role == "user"), None)
-    if last_user is None or not last_user.skill_names:
-        return []
+    # 同一批插话可能分别携带技能，只合并这批连续输入，不把技能带到下一轮。
+    users = []
+    for message in reversed(history):
+        if message.role != "user":
+            if users:
+                break
+            continue
+        if users and users[0].run_id != message.run_id:
+            break
+        users.append(message)
+    names = dict.fromkeys(name for m in reversed(users) for name in (m.skill_names or []))
     by_name = {skill.name: skill for skill in installed}
-    return [by_name[name] for name in last_user.skill_names if name in by_name]
+    return [by_name[name] for name in names if name in by_name]
 
 
 @dataclass(frozen=True)
@@ -82,25 +91,6 @@ class Confirmation:
     @property
     def approved(self) -> bool:
         return self.choice != "reject"
-
-
-class SteeringInbox:
-    """运行中的插话。一次只取出一条，让模型先回应再看下一条。"""
-
-    def __init__(self) -> None:
-        self.lock = asyncio.Lock()
-        self._items: list[dict[str, Any]] = []
-
-    def push(self, item: dict[str, Any]) -> None:
-        self._items.append(item)
-
-    def pending(self) -> bool:
-        return bool(self._items)
-
-    def drain_one(self) -> dict[str, Any] | None:
-        if not self._items:
-            return None
-        return self._items.pop(0)
 
 
 class RunCancellation:
@@ -151,7 +141,7 @@ class _RunState:
     history: list[Message]
     cancellation: RunCancellation
     emit: Emit
-    inbox: SteeringInbox | None = None
+    inbox: list[int] | None = None
     started: float = field(default_factory=time.monotonic)
     consecutive_failures: int = 0
     partial_text: list[str] = field(default_factory=list)
@@ -212,7 +202,7 @@ class AgentRunner:
         run_id: uuid.UUID,
         emit: Emit,
         confirmation: Confirmation | None = None,
-        inbox: SteeringInbox | None = None,
+        inbox: list[int] | None = None,
         cancellation: RunCancellation | None = None,
     ) -> None:
         async with self.db.sessionmaker() as db:
@@ -352,12 +342,12 @@ class AgentRunner:
 
             result = await self._call_llm(s, with_tools=True)
             if not result.tool_calls:
-                if await self._absorb_steering(s):
+                if s.inbox:
                     continue
                 return _Outcome("completed", "final_answer")
 
             await self._process_pending_tool_calls(s, None)
-            if await self._absorb_steering(s):
+            if s.inbox:
                 continue
 
             if s.consecutive_failures >= s.settings.max_consecutive_failures:
@@ -368,6 +358,9 @@ class AgentRunner:
                 return _Outcome("failed", "consecutive_tool_failures")
 
     async def _call_llm(self, s: _RunState, *, with_tools: bool, note: str = "") -> LLMResult:
+        # 普通请求和到达上限后的收尾请求都走同一个入口。此时工具组已完整回填。
+        s.cancellation.check()
+        incoming = await self._collect_inputs(s)
         system_prompt = (
             f"{s.settings.system_prompt}\n\n{note}" if note else s.settings.system_prompt
         )
@@ -391,11 +384,16 @@ class AgentRunner:
         traced = redact_llm_messages(messages)
         use_tools = with_tools and s.settings.tool_calling
         tools = self.registry.schemas(s.settings.enabled_tools) if use_tools else []
+        # 随步骤记录一起提交。模型返回前若中断，客户端应提示结果尚未确认。
+        for item, _ in incoming:
+            item.state = "awaiting_reply"
         step = await s.recorder.start(
             "llm_call",
             s.settings.model,
             input={"messages": traced, "tools": [t["function"]["name"] for t in tools]},
             attributes={
+                "valet.input_message_ids": [str(m.id) for m in history if m.role == "user"],
+                "valet.incoming_client_ids": [str(i.client_message_id) for i, _ in incoming],
                 "valet.history.budget_chars": CONTEXT_CHAR_BUDGET,
                 "valet.history.omitted_messages": len(s.history) - len(history),
                 "valet.history.omitted_seq_ranges": selection.omitted_seq_ranges,
@@ -426,7 +424,7 @@ class AgentRunner:
         )
         s.partial_text = []
         s.partial_reasoning = []
-        result = await self._read_llm_stream(s, step, request)
+        result = await self._read_llm_stream(s, step, request, incoming)
         s.partial_text = []
         s.partial_reasoning = []
 
@@ -462,7 +460,10 @@ class AgentRunner:
         )
         return result
 
-    async def _read_llm_stream(self, s: _RunState, step: Step, request: LLMRequest) -> LLMResult:
+    async def _read_llm_stream(
+        self, s: _RunState, step: Step, request: LLMRequest,
+        incoming: list[tuple[InputReceipt, Message]],
+    ) -> LLMResult:
         result: LLMResult | None = None
         agen = self.llm.stream(request).__aiter__()
         try:
@@ -475,6 +476,14 @@ class AgentRunner:
                     await self._stall_llm_stream(s, step)
                 if event is None:
                     break
+                if incoming:
+                    # 首次收到模型响应后才转正。若在此之前中断，收件箱保留原文。
+                    await submit_inputs(s.db, incoming)
+                    for item, message in incoming:
+                        await s.emit(
+                            "message.completed", serialize_message(message, item.client_message_id)
+                        )
+                    incoming = []
                 if isinstance(event, ThinkingDelta):
                     s.partial_reasoning.append(event.text)
                     await s.emit(
@@ -506,22 +515,31 @@ class AgentRunner:
         s.partial_reasoning = []
         raise _StreamIdle(had_text)
 
-    async def _absorb_steering(self, s: _RunState) -> bool:
-        """把下一条插话并进上下文。消息本身已经落库。"""
-        if s.inbox is None:
-            return False
-        async with s.inbox.lock:
-            item = s.inbox.drain_one()
-        if item is None:
-            return False
-        await self._append_message(
-            s,
-            role="user",
-            content=item["content"],
-            attachments=item.get("attachments"),
-            skill_names=item.get("skill_names"),
+    async def _collect_inputs(self, s: _RunState) -> list[tuple[InputReceipt, Message]]:
+        """只消费当前运行的收件记录。停止后留下的输入必须由用户明确继续。"""
+        if not s.inbox:
+            return []
+        # 先截取编号再查询，等待数据库期间的新消息留给下一轮。
+        ids = s.inbox[:]
+        s.inbox.clear()
+        items = await s.db.scalars(
+            select(InputReceipt).where(
+                InputReceipt.run_id == s.run.id,
+                InputReceipt.id.in_(ids),
+                InputReceipt.state == "pending",
+            ).order_by(InputReceipt.id)
         )
-        return True
+        s.cancellation.check()
+        incoming = []
+        for item in items:
+            # 插话可收紧权限，不能通过插话提升正在执行的任务的权限。
+            if stricter_mode(s.guard.mode, item.permission_mode) != s.guard.mode:
+                s.guard.mode = item.permission_mode
+                s.guard.grants.clear()
+            message = as_user_message(item, s.history[-1].seq + 1)
+            s.history.append(message)
+            incoming.append((item, message))
+        return incoming
 
     async def _process_pending_tool_calls(
         self, s: _RunState, confirmation: Confirmation | None
@@ -539,7 +557,7 @@ class AgentRunner:
         pending = [tc for tc in last_assistant.tool_calls if tc["id"] not in resolved]
         ready: list[_ReadyTool] = []
         for tc in pending:
-            if s.inbox is not None and s.inbox.pending():
+            if confirmation is None and s.inbox:
                 await self._skip_tool(s, tc)
                 continue
             try:
@@ -798,46 +816,6 @@ class AgentRunner:
         tool_call_id: str | None = None,
         tool_name: str | None = None,
         reasoning: str | None = None,
-        attachments: list[dict[str, Any]] | None = None,
-        skill_names: list[str] | None = None,
-    ) -> Message:
-        if s.inbox is not None:
-            async with s.inbox.lock:
-                return await self._write_message(
-                    s,
-                    role=role,
-                    content=content,
-                    tool_calls=tool_calls,
-                    tool_call_id=tool_call_id,
-                    tool_name=tool_name,
-                    reasoning=reasoning,
-                    attachments=attachments,
-                    skill_names=skill_names,
-                )
-        return await self._write_message(
-            s,
-            role=role,
-            content=content,
-            tool_calls=tool_calls,
-            tool_call_id=tool_call_id,
-            tool_name=tool_name,
-            reasoning=reasoning,
-            attachments=attachments,
-            skill_names=skill_names,
-        )
-
-    async def _write_message(
-        self,
-        s: _RunState,
-        *,
-        role: str,
-        content: str,
-        tool_calls: list[dict[str, str]] | None = None,
-        tool_call_id: str | None = None,
-        tool_name: str | None = None,
-        reasoning: str | None = None,
-        attachments: list[dict[str, Any]] | None = None,
-        skill_names: list[str] | None = None,
     ) -> Message:
         seq = (
             await s.db.scalar(
@@ -855,8 +833,6 @@ class AgentRunner:
             tool_calls=tool_calls,
             tool_call_id=tool_call_id,
             tool_name=tool_name,
-            attachments=attachments,
-            skill_names=skill_names,
         )
         s.db.add(msg)
         await s.db.commit()

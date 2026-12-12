@@ -2,23 +2,40 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_api.agent.context import serialize_message
-from agent_api.agent.loop import AgentRunner, Confirmation, RunCancellation, SteeringInbox
+from agent_api.agent.inbox import (
+    as_user_message,
+    find_input,
+    fingerprint,
+    receipt_detail,
+    serialize_receipt,
+    stricter_mode,
+    submit_inputs,
+)
+from agent_api.agent.loop import AgentRunner, Confirmation, RunCancellation
 from agent_api.agent.settings import AgentSettings, default_system_prompt
 from agent_api.config import Settings, get_settings
 from agent_api.db import Database
 from agent_api.llm.providers import require_credentials
-from agent_api.models import AgentConfig, ChatSession, Message, Run, Step, utcnow
+from agent_api.models import AgentConfig, ChatSession, InputReceipt, Message, Run, Step, utcnow
+from agent_api.skills import find_in_catalog
 from agent_api.tracing import serialize_run
-from agent_api.uploads import AttachmentError, save_attachment
+from agent_api.uploads import staged_attachments
 from agent_api.workspace import Workspace
 
 _END = object()
 HEARTBEAT_S = 15.0
+
+
+class InputError(Exception):
+    pass
 
 
 class RunConflict(Exception):
@@ -68,7 +85,7 @@ async def load_agent_settings(db: Database, environment: Settings | None = None)
 
 
 class _LiveRun:
-    def __init__(self, session_id: uuid.UUID, inbox: SteeringInbox) -> None:
+    def __init__(self, session_id: uuid.UUID, inbox: list[int]) -> None:
         self.session_id = session_id
         self.inbox = inbox
         self.cancellation = RunCancellation()
@@ -103,94 +120,170 @@ class RunManager:
         skills: list[str] | None = None,
         effort: str | None = None,
         permission_mode: str | None = None,
+        client_message_id: uuid.UUID | None = None,
+        target_run_id: uuid.UUID | None = None,
     ) -> EventStream | dict[str, Any]:
-        async with self._lock:
-            return await self._start(
-                session_id, text, attachments or [], skills or [], effort, permission_mode
-            )
-
-    async def _start(
-        self,
-        session_id: uuid.UUID,
-        text: str,
-        attachments: list[dict[str, str]],
-        skills: list[str],
-        effort: str | None = None,
-        permission_mode: str | None = None,
-    ) -> EventStream | dict[str, Any]:
-        settings = await self.configured_settings()
-        if effort in {"off", "low", "medium", "high", "max"}:
-            settings = settings.model_copy(update={"thinking_effort": effort})
-        async with self.db.sessionmaker() as s:
-            session = await s.get(ChatSession, session_id)
+        client_id = client_message_id or uuid.uuid4()
+        files, names = attachments or [], skills or []
+        digest = fingerprint(text, files, names, permission_mode, target_run_id, effort)
+        async with self._lock, self.db.sessionmaker() as db:
+            session = await db.get(ChatSession, session_id)
             if session is None:
                 raise RunNotFound("会话不存在")
-            if permission_mode in {"ask", "assist", "full"}:
-                session.permission_mode = permission_mode
-            stored: list[dict] = []
-            if attachments:
-                if self.runner.upload_dir is None:
-                    raise AttachmentError("服务没有配置文件目录")
+            # 重发可能晚于原运行结束，必须先找原回执，再判断是否开始新运行。
+            existing = await find_input(db, session_id, client_id)
+            if existing:
+                return await self._replay(db, existing, digest)
+
+            settings = await self.configured_settings()
+            names = self._validate_skills(names, settings)
+            if effort in {"off", "low", "medium", "high", "max"}:
+                settings = settings.model_copy(update={"thinking_effort": effort})
+            if target_run_id is not None:
+                target = await db.get(Run, target_run_id)
+                if target is None or target.session_id != session_id:
+                    raise RunNotFound("插话对应的运行不存在")
+            else:
+                target = await self._active(db, session_id)
+            if target is not None and target.status == "awaiting_confirmation":
+                await self._supersede(db, target)
+                target = None
+
+            workspace = None
+            if files and self.runner.upload_dir is not None:
                 workspace = Workspace.open(self.runner.upload_dir, session_id)
-                for item in attachments:
-                    stored.append(
-                        save_attachment(
-                            workspace,
-                            name=item["name"],
-                            media_type=item.get("media_type") or "application/octet-stream",
-                            data_base64=item["data_base64"],
-                            allow_images=settings.image_input,
-                        )
+            # 运行中的模型与可用技能取自启动快照，不能把新设置才支持的输入标成已处理。
+            if target is not None and target.status == "running":
+                settings = AgentSettings.model_validate(target.config_snapshot)
+                self._validate_skills(names, settings)
+            allow_images = settings.image_input
+            try:
+                with staged_attachments(workspace, files, allow_images=allow_images) as stored:
+                    item = InputReceipt(
+                        client_message_id=client_id,
+                        session_id=session_id,
+                        request_hash=digest,
+                        content=text if text.strip() else (
+                            "请按指定技能处理。" if names and not stored else ""
+                        ),
+                        attachments=stored,
+                        skill_names=names,
+                        permission_mode=permission_mode or session.permission_mode,
+                        created_at=utcnow(),
                     )
-            active = await s.scalars(
-                select(Run).where(
-                    Run.session_id == session_id,
-                    Run.status.in_(["running", "awaiting_confirmation"]),
-                )
-            )
-            for prev in active:
-                if prev.status == "running" and prev.id in self._tasks:
-                    return await self._steer(s, prev, session, text, stored, skills)
-                await self._supersede(s, prev)
+                    session.updated_at = item.created_at
+                    if target is not None:
+                        # 即使运行已在收尾，仍然保存输入。用户明确继续前，不移交给别的运行。
+                        item.run_id = target.id
+                        if target.status == "running":
+                            self._set_permission(session, item.permission_mode, restrict=True)
+                        db.add(item)
+                        await db.commit()
+                    else:
+                        run, message = await self._begin(db, session, item, settings)
+            except IntegrityError:
+                await db.rollback()
+                existing = await find_input(db, session_id, client_id)
+                if existing is None:
+                    raise
+                return await self._replay(db, existing, digest)
 
-            seq = (
-                await s.scalar(
-                    select(func.max(Message.seq)).where(Message.session_id == session_id)
-                )
-            ) or 0
-            visible = text.strip()
-            if not visible and not stored and skills:
-                visible = "请按指定技能处理。"
-            run = Run(
-                session_id=session_id,
-                input_text=visible or (stored[0]["name"] if stored else ""),
-                config_snapshot=settings.snapshot_dict(),
-            )
-            s.add(run)
-            await s.flush()
-            user_msg = Message(
-                session_id=session_id,
-                run_id=run.id,
-                seq=seq + 1,
-                role="user",
-                content=visible,
-                attachments=stored or None,
-                skill_names=skills or None,
-            )
-            s.add(user_msg)
-            if seq == 0:
-                title = visible or (stored[0]["name"] if stored else "")
-                session.title = title.replace("\n", " ")[:40] or "新对话"
-            session.updated_at = utcnow()
-            await s.commit()
+            if target is not None:
+                live = self._live.get(target.id)
+                if live is not None and not live.cancellation.closed:
+                    live.inbox.append(item.id)
+                return serialize_receipt(item)
+            return await self._start_stream(run, message, client_id)
 
-        stream = EventStream()
-        await stream.emit(
-            "run.started",
-            {"run": serialize_run(run), "user_message": serialize_message(user_msg)},
+    @staticmethod
+    async def _active(db: AsyncSession, sid: uuid.UUID) -> Run | None:
+        return await db.scalar(select(Run).where(
+            Run.session_id == sid, Run.status.in_(["running", "awaiting_confirmation"])
+        ))
+
+    @staticmethod
+    async def _replay(db: AsyncSession, item: InputReceipt, digest: str) -> dict[str, Any]:
+        if item.request_hash != digest:
+            raise RunConflict("同一消息编号不能用于不同的内容、附件、技能或权限")
+        return await receipt_detail(db, item)
+
+    def _validate_skills(self, names: list[str], settings: AgentSettings) -> list[str]:
+        chosen = list(dict.fromkeys(names))
+        for name in chosen:
+            skill = find_in_catalog(self.runner.skills_dir, self.runner.user_skills_dir, name)
+            if skill is None:
+                raise InputError(f"没有名为 {name} 的技能")
+            if not skill.is_available(settings.installed_skills):
+                raise InputError(f"技能 {name} 还没有安装")
+        return chosen
+
+    @staticmethod
+    def _set_permission(session: ChatSession, requested: str, *, restrict: bool) -> None:
+        mode = stricter_mode(session.permission_mode, requested)
+        if mode != session.permission_mode:
+            session.permission_grants = []
+        session.permission_mode = mode if restrict else requested
+
+    async def _begin(
+        self, db: AsyncSession, session: ChatSession, item: InputReceipt, settings: AgentSettings
+    ) -> tuple[Run, Message]:
+        # 恢复旧输入时保留当前更严格的权限。新发起的任务使用用户本次选择。
+        self._set_permission(session, item.permission_mode, restrict=item.id is not None)
+        run = Run(
+            session_id=session.id,
+            input_text=item.content or (item.attachments[0]["name"] if item.attachments else ""),
+            config_snapshot=settings.snapshot_dict(),
         )
-        self._spawn(run.id, session_id, stream, None)
+        db.add(run)
+        await db.flush()
+        if item.id is None:
+            item.run_id = run.id
+        db.add(item)
+        last = await db.scalar(
+            select(func.max(Message.seq)).where(Message.session_id == session.id)
+        )
+        message = as_user_message(item, (last or 0) + 1)
+        message.run_id = run.id
+        if message.seq == 1:
+            session.title = run.input_text.replace("\n", " ")[:40] or "新对话"
+        session.updated_at = utcnow()
+        await submit_inputs(db, [(item, message)])
+        return run, message
+
+    async def _start_stream(
+        self, run: Run, message: Message, client_id: uuid.UUID
+    ) -> EventStream:
+        stream = EventStream()
+        await stream.emit("run.started", {
+            "run": serialize_run(run), "user_message": serialize_message(message, client_id),
+        })
+        self._spawn(run.id, run.session_id, stream, None)
         return stream
+
+    async def resolve_input(
+        self, session_id: uuid.UUID, client_id: uuid.UUID, *, discard: bool
+    ) -> EventStream | dict[str, Any]:
+        async with self._lock, self.db.sessionmaker() as db:
+            session = await db.get(ChatSession, session_id)
+            item = await find_input(db, session_id, client_id)
+            if session is None or item is None:
+                raise RunNotFound("未找到这条输入")
+            if item.state not in InputReceipt.PENDING_STATES:
+                if (item.state == "discarded") == discard:
+                    return await receipt_detail(db, item)
+                raise RunConflict("这条输入已处理，不能重复操作")
+            if await self._active(db, session_id):
+                raise RunConflict("请等当前任务结束后再处理这条输入")
+            if discard:
+                item.state = "discarded"
+                await db.commit()
+                return serialize_receipt(item)
+            settings = await self.configured_settings()
+            self._validate_skills(item.skill_names, settings)
+            if not settings.image_input and any(a["kind"] == "image" for a in item.attachments):
+                raise InputError("这条消息有图片，请先选择支持图片的模型")
+            run, message = await self._begin(db, session, item, settings)
+            return await self._start_stream(run, message, client_id)
 
     async def confirm(
         self, run_id: uuid.UUID, tool_call_id: str, choice: Literal["once", "session", "reject"]
@@ -235,14 +328,18 @@ class RunManager:
             live.cancellation.request()
         await asyncio.gather(*self._tasks.values(), return_exceptions=True)
 
-    async def stop_session(self, session_id: uuid.UUID) -> None:
-        tasks = []
-        for run_id, live in self._live.items():
-            if live.session_id == session_id:
-                live.cancellation.request()
-                tasks.append(self._tasks[run_id])
-        await asyncio.gather(*tasks, return_exceptions=True)
-        await self.runner.processes.stop_session(session_id)
+    @asynccontextmanager
+    async def deleting_session(self, session_id: uuid.UUID) -> AsyncIterator[None]:
+        # 终止任务与删除会话之间不能再启动一次发送或继续操作。
+        async with self._lock:
+            tasks = []
+            for run_id, live in self._live.items():
+                if live.session_id == session_id:
+                    live.cancellation.request()
+                    tasks.append(self._tasks[run_id])
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await self.runner.processes.stop_session(session_id)
+            yield
 
     def _spawn(
         self,
@@ -251,7 +348,8 @@ class RunManager:
         stream: EventStream,
         confirmation: Confirmation | None,
     ) -> None:
-        inbox = SteeringInbox()
+        # 这里只保存当前执行期间新收到的记录编号，审批恢复或重启不自动重放旧输入。
+        inbox: list[int] = []
         live = _LiveRun(session_id, inbox)
         self._live[run_id] = live
 
@@ -266,32 +364,6 @@ class RunManager:
                 stream.close()
 
         self._tasks[run_id] = asyncio.create_task(_run(), name=f"run-{run_id}")
-
-    async def _steer(
-        self,
-        db_session,
-        run: Run,
-        session: ChatSession,
-        text: str,
-        attachments: list[dict],
-        skills: list[str],
-    ) -> dict[str, Any]:
-        """运行还在进行时，把新消息挂到这次运行上，等当前这一轮结束后再插进去。"""
-        live = self._live.get(run.id)
-        if live is None:
-            raise RunConflict("该会话已有运行中的任务")
-        visible = text.strip()
-        if not visible and not attachments and skills:
-            visible = "请按指定技能处理。"
-        async with live.inbox.lock:
-            live.inbox.push(
-                {
-                    "content": visible,
-                    "attachments": attachments or None,
-                    "skill_names": skills or None,
-                }
-            )
-        return {"queued": True}
 
     async def _supersede(self, s, prev: Run) -> None:
         """用户在等待确认时发了新消息：旧运行作废，待确认的调用视为未执行。"""

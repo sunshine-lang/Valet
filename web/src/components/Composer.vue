@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowUpIcon, CheckIcon, ChevronRightIcon, HammerIcon, HandIcon, PaperclipIcon, PinIcon, PlusIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SparklesIcon, SquareIcon, TriangleAlertIcon, UploadIcon, XIcon } from '@lucide/vue'
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import ContextMeter from '@/components/ContextMeter.vue'
@@ -293,13 +293,19 @@ function onDrop(event: DragEvent) {
   addFiles(files)
 }
 
+function clearFiles() {
+  for (const item of pending.value) if (item.preview) URL.revokeObjectURL(item.preview)
+  pending.value = []
+}
+
+onBeforeUnmount(clearFiles)
+
 function submit() {
   const typed = text.value.trim()
   const skills = selectedSkills.value.map((skill) => skill.name)
   if ((!typed && !pending.value.length && !skills.length) || props.disabled) return
   const files = pending.value.map((item) => item.file)
-  for (const item of pending.value) if (item.preview) URL.revokeObjectURL(item.preview)
-  pending.value = []
+  clearFiles()
   selectedSkills.value = []
   closeAttach()
   emit('submit', typed, files, skills)

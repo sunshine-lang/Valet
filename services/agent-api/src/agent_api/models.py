@@ -93,6 +93,35 @@ class Run(Base):
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
+class InputReceipt(Base):
+    """按接收顺序保存用户输入。仅在加入对话时分配 Message.seq。"""
+
+    PENDING_STATES = ("pending", "awaiting_reply")
+    __tablename__ = "chat_inputs"
+    __table_args__ = (
+        Index("ix_chat_inputs_client", "session_id", "client_message_id", unique=True),
+        Index("ix_chat_inputs_queue", "run_id", "state", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("chat_sessions.id", ondelete="CASCADE")
+    )
+    client_message_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    # 保留收件时的目标运行。用户点继续后，新的运行可以从 message_id 找到。
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"))
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), unique=True
+    )
+    state: Mapped[str] = mapped_column(String(16), default="pending")
+    content: Mapped[str] = mapped_column(Text)
+    attachments: Mapped[list] = mapped_column(JSON, default=list)
+    skill_names: Mapped[list[str]] = mapped_column(JSON, default=list)
+    permission_mode: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Step(Base):
     """运行中的一步：一次模型调用、一次工具调用或一次护栏判定。"""
 
