@@ -2,6 +2,7 @@ import { acceptHMRUpdate, defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { api, ApiError } from '@/lib/api'
+import type { ComposerDraft } from '@/lib/composerState'
 import type { Attachment, InputReceipt, Message, MessageFeedback, PendingConfirmation, Run, StreamEvent, WorkspaceFile } from '@/lib/types'
 import { useSessionsStore } from './sessions'
 import { useTraceStore } from './traces'
@@ -34,6 +35,14 @@ export const useChatStore = defineStore('chat', () => {
   const syncFailed = ref(false)
   let cancelling: string | null = null
   const permissionMode = ref<'ask' | 'assist' | 'full'>('assist')
+
+  // 未发送的输入只保留在本页。null 对应新对话，和已有会话分别编辑。
+  const composerDrafts = ref(new Map<string | null, ComposerDraft>())
+  const focusNewChat = ref(false)
+  function draftFor(id: string | null) {
+    if (!composerDrafts.value.has(id)) composerDrafts.value.set(id, { text: '', files: [], skills: [] })
+    return composerDrafts.value.get(id)!
+  }
 
   // 未确认的发送只保留在本页内存，切换会话时按会话隔离。
   const outbox = ref<Outgoing[]>([])
@@ -293,7 +302,6 @@ export const useChatStore = defineStore('chat', () => {
       }
       if (streamRun) {
         sessionsStore.refresh()
-        sessionsStore.refreshUsage()
       }
     }
   }
@@ -375,6 +383,7 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function forgetSession(sid: string) {
+    composerDrafts.value.delete(sid)
     creating.delete(sid)
     outbox.value = outbox.value.filter(item => item.sid !== sid)
     if (sessionId.value === sid) reset()
@@ -435,6 +444,9 @@ export const useChatStore = defineStore('chat', () => {
     outputs,
     runs,
     runsById,
+    composerDrafts,
+    focusNewChat,
+    draftFor,
     pending,
     draft,
     thinking,

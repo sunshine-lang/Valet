@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { createPinia, setActivePinia } from 'pinia'
-import { computed } from 'vue'
+import { computed, effectScope, nextTick, ref } from 'vue'
 import ts from 'typescript'
+import { useDraftPreviews } from '../src/composables/useDraftPreviews.ts'
 import { loadStore, source } from './chat-harness.mjs'
 
 const defer = () => {
@@ -315,31 +316,55 @@ test('切回运行中会话时，历史和等待期间收到的回复都保留',
   assert.equal(chat.runs[0].status, 'completed')
 })
 
-test('切换会话会清理草稿，回首页不会沿用旧运行，附件预览随输入框销毁', async () => {
-  const view = await readFile(new URL('../src/views/ChatView.vue', import.meta.url), 'utf8')
-  const composer = await readFile(new URL('../src/components/Composer.vue', import.meta.url), 'utf8')
-  const watcher = view.slice(view.indexOf('watch(\n  sessionId,'), view.indexOf('function charsToTokens'))
-  let change
-  const input = { value: '仅限 A' }
+test('新对话不继承旧运行，来回切换保留各自的文字、附件和技能，删除只清理对应草稿', async () => {
   const chat = store({ async getSession() { return detail() } })
-  const register = new Function('watch', 'sessionId', 'input', 'traceRunId', 'chat', watcher)
-  register((id, callback) => { change = callback }, null, input, {}, chat)
-  change('B')
-  assert.equal(chat.sessionId, 'B')
-  assert.equal(input.value, '')
+  await chat.open('A')
+  const file = new File(['A'], '评审.md')
+  const skill = { name: 'pdf', title: 'PDF', description: '读取 PDF' }
+  const a = chat.draftFor('A')
+  a.text = '暂时不要改代码'
+  a.files = [{ key: 'one', file }]
+  a.skills = [skill]
   chat.activeRunId = 'old'
-  change(null)
+  chat.reset()
   assert.equal(chat.sessionId, null)
   assert.equal(chat.busy, false)
-  assert.match(view, /<Composer\s+:key="sessionId/)
-  const cleanup = composer.slice(composer.indexOf('function clearFiles()'), composer.indexOf('function submit()'))
-  const revoked = []
-  const pending = { value: [{ preview: 'blob:fixture' }, {}] }
-  new Function('onBeforeUnmount', 'pending', 'URL', cleanup)(
-    fn => fn(), pending, { revokeObjectURL: u => revoked.push(u) },
-  )
-  assert.deepEqual(revoked, ['blob:fixture'])
-  assert.equal(pending.value.length, 0)
+  const empty = { text: '', files: [], skills: [] }
+  assert.deepEqual(chat.draftFor(null), empty)
+  chat.draftFor(null).text = '新对话'
+  await chat.open('A')
+  assert.equal(chat.draftFor('A').text, '暂时不要改代码')
+  assert.equal(chat.draftFor('A').files[0].file, file)
+  assert.deepEqual(chat.draftFor('A').skills, [skill])
+  await chat.open('B')
+  assert.deepEqual(chat.draftFor('B'), empty)
+  chat.draftFor('B').text = '仅限 B'
+  chat.forgetSession('A')
+  assert.deepEqual(chat.draftFor('A'), empty)
+  assert.equal(chat.draftFor('B').text, '仅限 B')
+  assert.equal(chat.draftFor(null).text, '新对话')
+})
+
+test('卸载输入框释放图片预览，恢复后重新生成，移除附件也释放预览', async () => {
+  const image = new File(['image'], 'preview.png', { type: 'image/png' })
+  const files = ref([{ key: 'a', file: image }, { key: 'b', file: new File(['B'], '评审.md') }])
+  const first = effectScope()
+  const previews = first.run(() => useDraftPreviews(files))
+  assert.equal(previews.value.size, 1)
+  const old = previews.value.get('a')
+  assert.equal(await (await fetch(old)).text(), 'image')
+  first.stop()
+  await assert.rejects(fetch(old), TypeError)
+  assert.equal(files.value[0].file, image)
+  const second = effectScope()
+  const restored = second.run(() => useDraftPreviews(files))
+  const current = restored.value.get('a')
+  assert.notEqual(current, old)
+  assert.equal(await (await fetch(current)).text(), 'image')
+  files.value = []
+  await nextTick()
+  await assert.rejects(fetch(current), TypeError)
+  second.stop()
 })
 
 test('首次加载失败后同一会话可重开', async () => {

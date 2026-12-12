@@ -1,11 +1,7 @@
-import { useColorMode } from '@vueuse/core'
-import { computed } from 'vue'
+import { createSharedComposable, useColorMode } from '@vueuse/core'
 
-export function useTheme() {
-  const mode = useColorMode({ storageKey: 'valet-theme', disableTransition: false })
-  const isDark = computed(() => mode.value === 'dark')
-  function toggle() {
-    mode.value = isDark.value ? 'light' : 'dark'
-  }
-  return { isDark, toggle }
-}
+export const useTheme = createSharedComposable(() => {
+  // 显示用户选择的 auto，实际应用的明暗色由 useColorMode 跟随系统更新。
+  const { store: preference } = useColorMode({ storageKey: 'valet-theme', disableTransition: false })
+  return { preference }
+})

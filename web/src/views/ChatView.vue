@@ -6,7 +6,8 @@ import {
   FolderTreeIcon,
   GitPullRequestIcon,
 } from '@lucide/vue'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import ChatAttachment from '@/components/ChatAttachment.vue'
@@ -29,10 +30,12 @@ import {
 } from '@/components/ui/message-scroller'
 import { Spinner } from '@/components/ui/spinner'
 import UserMessage from '@/components/UserMessage.vue'
+import { useOpenSettings } from '@/composables/useSettings'
 import { api, ApiError } from '@/lib/api'
 import { canSuggest } from '@/lib/composerState'
 import { formatCost, formatTokens, STOP_REASON_LABELS } from '@/lib/format'
-import type { AgentConfig, Attachment, Message as ChatMessage, ProviderInfo, Run, ToolInfo } from '@/lib/types'
+import type { AgentConfig, Attachment, Message as ChatMessage, Run, ToolInfo } from '@/lib/types'
+import { useAgentConfigStore } from '@/stores/agentConfig'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
 
@@ -41,18 +44,17 @@ const router = useRouter()
 const chat = useChatStore()
 const sessions = useSessionsStore()
 
-const agentConfig = ref<AgentConfig | null>(null)
-const savingConfig = ref(false)
+const openSettings = useOpenSettings()
+const settings = useAgentConfigStore()
+const { config: agentConfig, saving: savingConfig, providers } = storeToRefs(settings)
 const tools = ref<ToolInfo[]>([])
 const catalogSkills = ref<{ name: string; title: string; description: string; source?: string; installed?: boolean }[]>([])
-const providers = ref<ProviderInfo[]>([])
 const models = computed(() => {
   const config = agentConfig.value
   const unset = !config?.provider || (config.provider === 'custom' && !config.api_base)
   const id = unset ? 'dashscope' : config?.provider
   return providers.value.find((item) => item.id === id)?.models ?? []
 })
-const input = ref('')
 const composer = ref<InstanceType<typeof Composer>>()
 const loadingOptions = ref(true)
 const optionsFailed = ref(false)
@@ -75,16 +77,17 @@ const composerPlaceholder = computed(() => {
 })
 
 const sessionId = computed(() => (route.params.id as string | undefined) ?? null)
+const input = ref(chat.draftFor(sessionId.value))
 const title = computed(() => sessions.sessions.find((s) => s.id === sessionId.value)?.title ?? '新对话')
 const isEmpty = computed(() => !sessionId.value && chat.messages.length === 0)
 const showSuggestions = computed(() =>
-  isEmpty.value && modelReady.value && canSuggest(input.value, composer.value?.draftState),
+  isEmpty.value && modelReady.value && canSuggest(input.value.text, composer.value?.draftState),
 )
 
 watch(
   sessionId,
   (id) => {
-    input.value = ''
+    input.value = chat.draftFor(id)
     traceRunId.value = null
     if (id) chat.open(id)
     else chat.reset()
@@ -107,7 +110,7 @@ const contextEstimate = computed(() => {
   const toolTokens = tools.value
     .filter((tool) => enabled.has(tool.name))
     .reduce((sum, tool) => sum + charsToTokens(`${tool.name}\n${tool.description}\n${JSON.stringify(tool.parameters)}`), 0)
-  let messages = charsToTokens(input.value) + charsToTokens(chat.draft?.text ?? '') + charsToTokens(chat.thinking?.text ?? '')
+  let messages = charsToTokens(input.value.text) + charsToTokens(chat.draft?.text ?? '') + charsToTokens(chat.thinking?.text ?? '')
   for (const message of chat.messages) {
     messages += charsToTokens(message.content || '')
     messages += charsToTokens(message.reasoning || '')
@@ -130,10 +133,8 @@ async function loadChatOptions() {
   }
   if (sessions.listFailed) void sessions.refresh()
   const [cfg, list, installed, available] = await Promise.allSettled([
-    api.getAgentConfig(), api.listProviders(), api.listSkills(), api.listTools(),
+    settings.load(), settings.loadProviders(), api.listSkills(), api.listTools(),
   ])
-  if (cfg.status === 'fulfilled') agentConfig.value = cfg.value.config
-  if (list.status === 'fulfilled') providers.value = list.value
   if (installed.status === 'fulfilled') {
     catalogSkills.value = installed.value.skills.filter(
       (skill) => skill.source === 'builtin' || skill.source === 'user' || skill.installed,
@@ -145,17 +146,29 @@ async function loadChatOptions() {
 }
 
 onMounted(loadChatOptions)
+// 从管理页按快捷键时，首页输入框可能还在等首次配置读取。
+watch([() => chat.focusNewChat, loadingOptions, () => route.fullPath], ([requested, loading]) => {
+  if (!requested) return
+  if (route.name === 'home' && !route.query.settings && !document.querySelector('[role="dialog"], [role="menu"]')) {
+    if (loading && !composer.value) return
+    if (composer.value) composer.value.focus()
+    else document.querySelector<HTMLElement>('.welcome-notice button')?.focus()
+  }
+  chat.focusNewChat = false
+}, { flush: 'post' })
+onBeforeUnmount(() => { chat.focusNewChat = false })
+
+// 首次配置现在不会重新挂载聊天页，补齐此前跳过的技能、模型和工具。
+watch(() => sessions.llmConfigured, (ready, previous) => {
+  if (ready && previous === false && !loadingOptions.value) void loadChatOptions()
+})
 
 async function patchConfig(partial: Partial<AgentConfig>) {
   if (!agentConfig.value || savingConfig.value) return
-  savingConfig.value = true
   try {
-    const res = await api.updateAgentConfig({ ...agentConfig.value, ...partial })
-    agentConfig.value = res.config
+    await settings.save(partial)
   } catch (error) {
     toast.error(error instanceof ApiError ? error.message : '设置保存失败，请重试')
-  } finally {
-    savingConfig.value = false
   }
 }
 
@@ -228,7 +241,7 @@ const skillTitles = computed(() => new Map(catalogSkills.value.map(skill => [ski
 
 async function submit(text: string, files: (File | Attachment)[] = [], skills: string[] = []) {
   if (!modelReady.value) {
-    router.push('/settings/model')
+    void openSettings('setup')
     return
   }
   const sending = chat.send(text, files, skills)
@@ -244,7 +257,7 @@ async function submit(text: string, files: (File | Attachment)[] = [], skills: s
 function applySuggestion(prompt: string) {
   // 键盘激活或排队的点击也必须重新检查此刻的草稿。
   if (!showSuggestions.value) return
-  input.value = prompt
+  input.value.text = prompt
   nextTick(() => composer.value?.focus())
 }
 </script>
@@ -429,7 +442,7 @@ function applySuggestion(prompt: string) {
       <template v-else-if="sessions.llmConfigured === false">
         <div v-if="isEmpty" class="welcome-notice flex-col" role="status">
           配置模型后即可开始对话
-          <Button as-child><RouterLink to="/settings/model">去配置模型</RouterLink></Button>
+          <Button data-settings-trigger="setup" @click="openSettings('setup')">去配置模型</Button>
         </div>
         <ModelSetupNotice v-else />
       </template>
@@ -455,7 +468,9 @@ function applySuggestion(prompt: string) {
         :key="sessionId ?? 'new'"
         v-if="!isEmpty || modelReady"
         ref="composer"
-        v-model="input"
+        v-model="input.text"
+        v-model:files="input.files"
+        v-model:selected-skills="input.skills"
         :hero="isEmpty"
         :busy="chat.busy"
         :config-pending="savingConfig || !agentConfig"
@@ -483,7 +498,7 @@ function applySuggestion(prompt: string) {
             <component :is="item.icon" />{{ item.label }}
           </Button>
         </template>
-        <p v-else-if="input === meetingPrompt && !composer?.draftState.hasAttachments" role="status" class="text-center text-xs text-muted-foreground">
+        <p v-else-if="input.text === meetingPrompt && !composer?.draftState.hasAttachments" role="status" class="text-center text-xs text-muted-foreground">
           点击加号添加会议记录，或直接粘贴原文
         </p>
       </div>
