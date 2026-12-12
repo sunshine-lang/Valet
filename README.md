@@ -288,6 +288,7 @@ pnpm build
 
 ## 进一步阅读
 
+- [Valet 前端改版规格、设计规范与开发计划（SDD）](docs/specs/README.md)
 - [早期电商客服方案（已归档）](docs/archive/ecommerce-agent-design-2026-10.md)
 - [Agent 停止规则调研](docs/agent-stop-rules.md)
 - [模型与环境配置示例](.env.example)
