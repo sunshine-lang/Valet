@@ -1,40 +1,37 @@
 <script setup lang="ts">
-import { ShieldCheckIcon, TimerIcon } from '@lucide/vue'
+import { ChevronDownIcon, ShieldCheckIcon, TimerIcon } from '@lucide/vue'
 import { onMounted, ref } from 'vue'
-import { toast } from 'vue-sonner'
+import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Switch } from '@/components/ui/switch'
-import { api, ApiError } from '@/lib/api'
-import type { AgentConfig, JsonSchema, ToolInfo } from '@/lib/types'
+import { api } from '@/lib/api'
+import type { JsonSchema, ToolInfo } from '@/lib/types'
 
+const props = defineProps<{ enabled: string[]; saving: boolean }>()
+const emit = defineEmits<{ change: [tools: string[]] }>()
 const tools = ref<ToolInfo[]>([])
-const config = ref<AgentConfig | null>(null)
-const enabled = ref<Set<string>>(new Set())
+const loading = ref(true)
+const loadFailed = ref(false)
 
-onMounted(async () => {
-  const [t, cfg] = await Promise.all([api.listTools(), api.getAgentConfig()])
-  tools.value = t
-  config.value = cfg.config
-  enabled.value = new Set(cfg.config.enabled_tools)
-})
-
-async function toggle(name: string, on: boolean) {
-  if (!config.value) return
-  const set = new Set(config.value.enabled_tools)
-  if (on) set.add(name)
-  else set.delete(name)
-  const enabledTools = tools.value.map((tool) => tool.name).filter((tool) => set.has(tool))
-  const previous = config.value
-  config.value = { ...previous, enabled_tools: enabledTools }
-  enabled.value = new Set(enabledTools)
+async function load() {
+  loading.value = true
+  loadFailed.value = false
   try {
-    const res = await api.updateAgentConfig(config.value)
-    config.value = res.config
-    enabled.value = new Set(res.config.enabled_tools)
-  } catch (error) {
-    config.value = previous
-    enabled.value = new Set(previous.enabled_tools)
-    toast.error(error instanceof ApiError ? error.message : '保存失败')
+    tools.value = await api.listTools()
+  } catch {
+    loadFailed.value = true
+  } finally {
+    loading.value = false
   }
+}
+
+onMounted(load)
+
+function toggle(name: string, on: boolean) {
+  const enabled = new Set(props.enabled)
+  if (on) enabled.add(name)
+  else enabled.delete(name)
+  emit('change', tools.value.map((tool) => tool.name).filter((id) => enabled.has(id)))
 }
 
 function typeOf(p: JsonSchema & { enum?: unknown[] }) {
@@ -54,52 +51,70 @@ function constraints(p: Record<string, unknown>) {
 </script>
 
 <template>
-  <div class="grid max-w-4xl gap-8">
-    <section v-if="tools.length" class="grid gap-4">
-      <div>
-        <h2 class="text-sm font-medium">可用工具</h2>
-        <p class="mt-1 text-xs text-muted-foreground">查询、文件检索、网页正文与命令工具均执行真实操作。按需调整开关。</p>
-      </div>
-      <article v-for="t in tools" :key="t.name" class="rounded-2xl border p-5">
-        <div class="flex flex-wrap items-center gap-2">
-          <h3 class="font-mono text-[14px] font-semibold">{{ t.name }}</h3>
-          <span v-if="t.probes" class="rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{{ t.example ? `示例：${t.probes}` : t.probes }}</span>
-          <span
-            v-if="t.requires_confirmation"
-            class="inline-flex items-center gap-1 rounded-md bg-amber-500/12 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-300"
-          >
-            <ShieldCheckIcon class="size-3" /> 执行前需用户确认
-          </span>
-          <span class="inline-flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
-            <TimerIcon class="size-3" /> 超时 {{ t.timeout_s }} 秒
-          </span>
-          <span class="flex-1" />
-          <span class="text-xs text-muted-foreground">{{ enabled.has(t.name) ? '已启用' : '未启用' }}</span>
-          <Switch :model-value="enabled.has(t.name)" @update:model-value="(on) => toggle(t.name, on === true)" />
+  <section class="min-w-0 space-y-6">
+    <div>
+      <h2 class="text-sm font-medium">可用工具</h2>
+      <p class="mt-1 text-xs leading-5 text-muted-foreground">
+        开关即时生效。文件工具可访问项目目录，项目外访问由权限设置控制。
+      </p>
+    </div>
+    <p v-if="loading" role="status" class="text-sm text-muted-foreground">加载中…</p>
+    <div v-else-if="loadFailed" role="alert" class="flex items-center gap-3">
+      <p class="text-sm text-destructive">工具加载失败</p>
+      <Button variant="outline" @click="load">重试</Button>
+    </div>
+    <p v-else-if="!tools.length" class="text-sm text-muted-foreground">暂无可用工具</p>
+    <div v-else class="divide-y rounded-xl border">
+      <article v-for="tool in tools" :key="tool.name" class="space-y-3 p-4 sm:p-6">
+        <div class="flex items-start justify-between gap-4">
+          <div class="min-w-0 space-y-1.5 wrap-anywhere">
+            <h3 class="font-mono text-sm font-medium">{{ tool.name }}</h3>
+            <p class="text-sm leading-6 text-muted-foreground">{{ tool.description }}</p>
+          </div>
+          <Switch
+            :aria-label="tool.name"
+            :model-value="enabled.includes(tool.name)"
+            :disabled="saving"
+            @update:model-value="(on) => toggle(tool.name, on === true)"
+          />
         </div>
-        <p class="mt-2 text-sm text-muted-foreground">{{ t.description }}</p>
-
-        <table class="mt-4 w-full text-left text-[13px]">
-          <thead class="text-[11px] text-muted-foreground">
-            <tr class="border-b">
-              <th class="py-2 pr-4 font-medium">参数</th>
-              <th class="py-2 pr-4 font-medium">类型</th>
-              <th class="py-2 pr-4 font-medium">说明</th>
-              <th class="py-2 font-medium">约束</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(p, name) in t.parameters.properties ?? {}" :key="name" class="border-b last:border-0">
-              <td class="py-2 pr-4 font-mono">
-                {{ name }}<span v-if="t.parameters.required?.includes(String(name))" class="text-destructive">*</span>
-              </td>
-              <td class="py-2 pr-4 font-mono text-xs text-muted-foreground">{{ typeOf(p) }}</td>
-              <td class="py-2 pr-4">{{ p.description }}</td>
-              <td class="py-2 text-xs text-muted-foreground">{{ constraints(p) }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+          <span class="inline-flex items-center gap-1"><TimerIcon class="size-3.5" />超时 {{ tool.timeout_s }} 秒</span>
+          <span v-if="tool.requires_confirmation" class="inline-flex items-center gap-1">
+            <ShieldCheckIcon class="size-3.5" />执行前需用户确认
+          </span>
+          <span v-if="tool.probes" class="wrap-anywhere">{{ tool.example ? `示例：${tool.probes}` : tool.probes }}</span>
+        </div>
+        <Collapsible v-if="Object.keys(tool.parameters.properties ?? {}).length">
+          <CollapsibleTrigger class="inline-flex items-center gap-1 text-xs font-medium [&[data-state=open]>svg]:rotate-180">
+            参数说明 <ChevronDownIcon class="size-3.5" />
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <div class="mt-3 overflow-x-auto">
+              <table class="w-full min-w-xl text-left text-sm wrap-anywhere">
+                <thead class="text-xs text-muted-foreground">
+                  <tr class="border-b">
+                    <th class="py-2 pr-4 font-medium">参数</th>
+                    <th class="py-2 pr-4 font-medium">类型</th>
+                    <th class="py-2 pr-4 font-medium">说明</th>
+                    <th class="py-2 font-medium">约束</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(p, name) in tool.parameters.properties" :key="name" class="border-b last:border-0">
+                    <td class="py-2 pr-4 font-mono text-xs">
+                      {{ name }}<span v-if="tool.parameters.required?.includes(String(name))" class="text-destructive">*</span>
+                    </td>
+                    <td class="py-2 pr-4 font-mono text-xs text-muted-foreground">{{ typeOf(p) }}</td>
+                    <td class="py-2 pr-4">{{ p.description }}</td>
+                    <td class="py-2 text-xs text-muted-foreground">{{ constraints(p) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
       </article>
-    </section>
-  </div>
+    </div>
+  </section>
 </template>
