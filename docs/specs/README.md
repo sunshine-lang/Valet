@@ -6,7 +6,7 @@
 
 **001 · Valet 工作台改版**　2026-12-13
 
-原型方向已确认。第一阶段已集成 [T01、T02 首页与导航](001-valet-workspace/evidence/t01-t02/README.md)（`8e78a32`）和 [T03、T04 设置、外观与快捷键](001-valet-workspace/evidence/t03-t04/README.md)（`a59211c`）。下一项为 T05 连接与配置。用户体验评审仍待完成。
+第一阶段 T01–T05 已集成，待用户体验评审。可查看[首页与导航](001-valet-workspace/evidence/t01-t02/README.md)、[设置、外观与快捷键](001-valet-workspace/evidence/t03-t04/README.md)及[模型连接与配置](001-valet-workspace/evidence/t05/README.md)的实测记录。真实模型任务按第二阶段单独验证。
 
 | 需要回答的问题 | 阅读入口 |
 | --- | --- |
