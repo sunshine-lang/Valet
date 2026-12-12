@@ -2,11 +2,9 @@
 import {
   ActivityIcon,
   CircleAlertIcon,
-  ClapperboardIcon,
-  CloudSunIcon,
-  GitCompareIcon,
-  MessageCircleDashedIcon,
-  NewspaperIcon,
+  FileTextIcon,
+  FolderTreeIcon,
+  GitPullRequestIcon,
 } from '@lucide/vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -23,7 +21,6 @@ import RunActivity from '@/components/RunActivity.vue'
 import ToolCallCard from '@/components/ToolCallCard.vue'
 import TraceDrawer from '@/components/TraceDrawer.vue'
 import { Button } from '@/components/ui/button'
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker'
 import { Message, MessageContent, MessageFooter } from '@/components/ui/message'
 import {
@@ -33,6 +30,7 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import UserMessage from '@/components/UserMessage.vue'
 import { api, ApiError } from '@/lib/api'
+import { canSuggest } from '@/lib/composerState'
 import { formatCost, formatTokens, STOP_REASON_LABELS } from '@/lib/format'
 import type { AgentConfig, Attachment, Message as ChatMessage, ProviderInfo, Run, ToolInfo } from '@/lib/types'
 import { useChatStore } from '@/stores/chat'
@@ -55,18 +53,19 @@ const models = computed(() => {
   return providers.value.find((item) => item.id === id)?.models ?? []
 })
 const input = ref('')
-const previewPrompt = ref('')
-const composer = ref<{ focus: () => void }>()
+const composer = ref<InstanceType<typeof Composer>>()
+const loadingOptions = ref(true)
+const optionsFailed = ref(false)
 const traceOpen = ref(false)
 const traceRunId = ref<string | null>(null)
 const agentName = computed(() => sessions.agentName)
-const modelReady = computed(() => sessions.llmConfigured === true && sessions.backendOnline === true)
+const modelReady = computed(() => sessions.llmConfigured === true && sessions.backendOnline === true && !!agentConfig.value)
 
-const PROBES = [
-  { icon: CloudSunIcon, label: '杭州天气预报', prompt: '帮我查一下杭州今天的天气' },
-  { icon: GitCompareIcon, label: '查找最近代码修改', prompt: '帮我看一下最近两次改动，好像给我项目改坏了' },
-  { icon: ClapperboardIcon, label: '推荐几部经典电影', prompt: '推荐几部评分比较高的高分经典电影，并说明亮点' },
-  { icon: NewspaperIcon, label: '每日 AI 新闻推送', prompt: '关注当天 AI 领域的重要动态，用简体中文整理 5 条，每条写清发生了什么、为什么值得看' },
+const meetingPrompt = '把这份会议记录整理成行动清单，标明负责人和截止日期，按时间排序。'
+const suggestions = [
+  { icon: GitPullRequestIcon, label: '检查最近改动', prompt: '帮我检查最近两次代码改动，指出可能影响使用的问题。先不要改代码。' },
+  { icon: FileTextIcon, label: '整理会议纪要', prompt: meetingPrompt },
+  { icon: FolderTreeIcon, label: '了解项目结构', prompt: '帮我梳理当前项目的目录结构，说明各模块的用途和主要调用关系。' },
 ]
 
 const composerPlaceholder = computed(() => {
@@ -78,12 +77,14 @@ const composerPlaceholder = computed(() => {
 const sessionId = computed(() => (route.params.id as string | undefined) ?? null)
 const title = computed(() => sessions.sessions.find((s) => s.id === sessionId.value)?.title ?? '新对话')
 const isEmpty = computed(() => !sessionId.value && chat.messages.length === 0)
+const showSuggestions = computed(() =>
+  isEmpty.value && modelReady.value && canSuggest(input.value, composer.value?.draftState),
+)
 
 watch(
   sessionId,
   (id) => {
     input.value = ''
-    previewPrompt.value = ''
     traceRunId.value = null
     if (id) chat.open(id)
     else chat.reset()
@@ -120,8 +121,14 @@ const contextEstimate = computed(() => {
 })
 
 async function loadChatOptions() {
+  loadingOptions.value = true
+  optionsFailed.value = false
   await sessions.checkHealth()
-  if (!sessions.backendOnline) return
+  if (!sessions.backendOnline || !sessions.llmConfigured) {
+    loadingOptions.value = false
+    return
+  }
+  if (sessions.listFailed) void sessions.refresh()
   const [cfg, list, installed, available] = await Promise.allSettled([
     api.getAgentConfig(), api.listProviders(), api.listSkills(), api.listTools(),
   ])
@@ -133,6 +140,8 @@ async function loadChatOptions() {
     )
   }
   if (available.status === 'fulfilled') tools.value = available.value
+  optionsFailed.value = [cfg, list, installed, available].some(result => result.status === 'rejected')
+  loadingOptions.value = false
 }
 
 onMounted(loadChatOptions)
@@ -232,39 +241,31 @@ async function submit(text: string, files: (File | Attachment)[] = [], skills: s
   await sending
 }
 
-function previewProbe(prompt: string) {
-  if (input.value.trim()) return
-  previewPrompt.value = prompt
-}
-
-function clearProbePreview() {
-  previewPrompt.value = ''
-}
-
-function useProbe(prompt: string) {
+function applySuggestion(prompt: string) {
+  // 键盘激活或排队的点击也必须重新检查此刻的草稿。
+  if (!showSuggestions.value) return
   input.value = prompt
-  previewPrompt.value = ''
   nextTick(() => composer.value?.focus())
 }
 </script>
 
 <template>
-  <PageHeader :title="title">
+  <PageHeader :title="isEmpty ? undefined : title" :home-label="agentName">
     <template #actions>
-      <Button v-if="latestRunId" variant="outline" size="sm" @click="openTrace(chat.activeRunId ?? latestRunId)">
+      <Button v-if="latestRunId" variant="ghost" size="sm" class="text-muted-foreground" @click="openTrace(chat.activeRunId ?? latestRunId)">
         <ActivityIcon />运行追踪
       </Button>
     </template>
   </PageHeader>
 
-  <div class="flex min-h-0 flex-1 flex-col" :class="isEmpty && 'overflow-y-auto'">
+  <div class="chat-column flex min-h-0 flex-1 flex-col" :class="isEmpty && 'overflow-y-auto'">
     <MessageScrollerProvider v-if="!isEmpty" :key="sessionId ?? 'new'" auto-scroll default-scroll-position="end">
       <MessageScroller class="flex-1">
         <MessageScrollerViewport>
           <MessageScrollerContent
             aria-label="聊天记录"
             :aria-busy="chat.busy || chat.loading"
-            class="mx-auto w-full max-w-[52rem] gap-6 px-4 py-6 sm:px-8 sm:py-8"
+            class="chat-measure mx-auto gap-6 py-6"
           >
             <div v-if="chat.loading" class="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
               <Spinner />正在加载对话…
@@ -411,21 +412,31 @@ function useProbe(prompt: string) {
     </MessageScrollerProvider>
 
     <div
-      class="mx-auto flex w-full max-w-[52rem] shrink-0 flex-col gap-3 px-4 sm:px-8"
-      :class="isEmpty ? 'my-auto py-8' : 'pt-2 pb-4 sm:pb-6'"
+      class="chat-measure mx-auto flex shrink-0 flex-col"
+      :class="isEmpty ? 'welcome my-auto' : 'gap-3 pt-2 pb-4 sm:pb-5'"
     >
-      <Empty v-if="isEmpty" class="p-0 pb-3">
-        <EmptyHeader>
-          <EmptyMedia variant="icon"><MessageCircleDashedIcon /></EmptyMedia>
-          <EmptyTitle><h2>想让 {{ agentName }} 做什么？</h2></EmptyTitle>
-          <EmptyDescription v-if="sessions.backendOnline === false">暂时无法连接 Valet 服务</EmptyDescription>
-        </EmptyHeader>
-        <Button v-if="sessions.backendOnline === false" variant="outline" @click="loadChatOptions">重新连接</Button>
-        <Button v-else-if="sessions.llmConfigured === false" as-child>
-          <RouterLink to="/settings/model">去配置模型</RouterLink>
-        </Button>
-      </Empty>
-      <ModelSetupNotice v-else-if="sessions.llmConfigured === false" />
+      <div v-if="isEmpty" class="welcome-title">
+        <span aria-hidden="true" class="valet-mark" />
+        <h1>今天想做点什么？</h1>
+      </div>
+      <div v-if="loadingOptions && !modelReady" class="welcome-notice" role="status">
+        <Spinner /> 正在加载对话…
+      </div>
+      <div v-else-if="sessions.backendOnline === false" class="welcome-notice" role="status">
+        暂时无法连接 {{ agentName }} 服务
+        <Button variant="outline" size="sm" @click="loadChatOptions">重新连接</Button>
+      </div>
+      <template v-else-if="sessions.llmConfigured === false">
+        <div v-if="isEmpty" class="welcome-notice flex-col" role="status">
+          配置模型后即可开始对话
+          <Button as-child><RouterLink to="/settings/model">去配置模型</RouterLink></Button>
+        </div>
+        <ModelSetupNotice v-else />
+      </template>
+      <div v-else-if="optionsFailed" role="status" class="welcome-notice mb-2">
+        {{ agentConfig ? '部分对话选项加载失败' : '模型配置加载失败' }}
+        <Button variant="outline" size="sm" @click="loadChatOptions">重新加载</Button>
+      </div>
       <div v-if="sessionId && chat.syncFailed" role="status" class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
         暂时无法核对会话状态
         <Button size="sm" variant="outline" :disabled="chat.loading" @click="chat.open(sessionId)">重新加载</Button>
@@ -456,31 +467,132 @@ function useProbe(prompt: string) {
         :skills="catalogSkills"
         :context="contextEstimate"
         :permission="chat.permissionMode"
-        :preview-text="previewPrompt"
-        :placeholder="isEmpty ? '输入任务，或输入 / 选择技能…' : composerPlaceholder"
+        :placeholder="isEmpty ? `给 ${agentName} 发消息，输入 / 选择技能` : composerPlaceholder"
         @update:permission="chat.permissionMode = $event"
         @update:model="patchConfig({ model: $event })"
         @update:effort="patchConfig({ thinking_effort: $event as AgentConfig['thinking_effort'] })"
         @submit="submit"
         @stop="chat.cancel"
       />
-      <div v-if="isEmpty && modelReady" class="flex flex-wrap justify-center gap-2 pt-1">
-        <Button
-          v-for="probe in PROBES"
-          :key="probe.label"
-          variant="outline"
-          size="sm"
-          @mouseenter="previewProbe(probe.prompt)"
-          @mouseleave="clearProbePreview"
-          @focus="previewProbe(probe.prompt)"
-          @blur="clearProbePreview"
-          @click="useProbe(probe.prompt)"
-        >
-          <component :is="probe.icon" />{{ probe.label }}
-        </Button>
+      <div v-if="isEmpty && modelReady" class="welcome-suggestions">
+        <template v-if="showSuggestions">
+          <Button
+            v-for="item in suggestions" :key="item.label" type="button" variant="ghost"
+            @click="applySuggestion(item.prompt)"
+          >
+            <component :is="item.icon" />{{ item.label }}
+          </Button>
+        </template>
+        <p v-else-if="input === meetingPrompt && !composer?.draftState.hasAttachments" role="status" class="text-center text-xs text-muted-foreground">
+          点击加号添加会议记录，或直接粘贴原文
+        </p>
       </div>
     </div>
   </div>
 
   <TraceDrawer v-model:open="traceOpen" :run-id="traceRunId ?? chat.activeRunId ?? latestRunId" :live-run-id="chat.activeRunId" />
 </template>
+
+<style scoped>
+.chat-column {
+  container: chat / inline-size;
+}
+
+.chat-measure {
+  width: min(var(--workspace-measure), 100% - 54px);
+}
+
+.welcome {
+  padding-block: 18px 95px;
+}
+
+.welcome-title {
+  display: grid;
+  justify-items: center;
+  gap: 15px;
+  margin-bottom: 25px;
+  font-size: 27px;
+  font-weight: 550;
+  line-height: 1.35;
+  letter-spacing: -0.8px;
+}
+
+.valet-mark {
+  position: relative;
+  width: 51px;
+  height: 43px;
+  filter: drop-shadow(0 3px 6px #2868ea12);
+}
+
+.valet-mark::before,
+.valet-mark::after {
+  content: "";
+  position: absolute;
+  inset-block: 1px;
+  left: 9px;
+  width: 17px;
+  border-radius: 5px 2px 4px 5px;
+  transform: skewX(24deg);
+  background: linear-gradient(158deg, #9dd1ff, #6c9eff 35%, #3753cb 82%, #2a42a7);
+}
+
+.valet-mark::after {
+  left: 25px;
+  border-radius: 3px 5px 5px 2px;
+  transform: skewX(-24deg);
+  background: linear-gradient(145deg, #498dff, #3869ef 55%, #2f4ecc);
+}
+
+.welcome-notice,
+.welcome-suggestions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--workspace-muted);
+}
+
+.welcome-suggestions {
+  /* 保留高度，输入第一字时输入框不跳动。 */
+  min-height: 57px;
+  gap: 7px;
+}
+
+.welcome-suggestions button {
+  padding: 7px 12px;
+  gap: 7px;
+  border-radius: 18px;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.welcome-suggestions button:nth-child(1) svg { color: var(--workspace-action); }
+.welcome-suggestions button:nth-child(2) svg { color: var(--workspace-success); }
+.welcome-suggestions button:nth-child(3) svg { color: var(--workspace-violet); }
+
+@container chat (max-width: 560px) {
+  .chat-measure { width: calc(100% - 30px); }
+  .welcome-title { font-size: 24px; }
+  .valet-mark { scale: .91; }
+  .welcome-suggestions { gap: 0; }
+  .welcome-suggestions button { padding-inline: 6px; gap: 5px; font-size: 12px; }
+}
+
+@container chat (max-width: 365px) {
+  .chat-measure { width: calc(100% - 20px); }
+  .welcome-title { font-size: 23px; }
+  .welcome-suggestions button svg { display: none; }
+}
+
+@media (pointer: coarse) {
+  .welcome-suggestions button { min-height: 44px; }
+}
+
+@media (max-height: 520px) {
+  .welcome { padding-block: 12px; }
+  .welcome-title { margin-bottom: 16px; gap: 8px; font-size: 22px; }
+  .valet-mark { display: none; }
+}
+</style>

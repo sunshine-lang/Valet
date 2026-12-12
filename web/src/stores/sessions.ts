@@ -10,13 +10,20 @@ export const useSessionsStore = defineStore('sessions', () => {
   const llmConfigured = ref<boolean | null>(null)
   const modelSetupMessage = ref<string | null>(null)
   const backendOnline = ref<boolean | null>(null)
+  // 列表和健康检查并行请求，列表失败不代表聊天服务离线。
+  const listFailed = ref(false)
+  let listRequest = 0
+  let healthRequest: Promise<void> | null = null
 
   async function refresh() {
+    const request = ++listRequest
     try {
-      sessions.value = await api.listSessions()
-      backendOnline.value = true
+      const rows = await api.listSessions()
+      if (request !== listRequest) return
+      sessions.value = rows
+      listFailed.value = false
     } catch {
-      backendOnline.value = false
+      if (request === listRequest) listFailed.value = true
     }
   }
 
@@ -28,7 +35,13 @@ export const useSessionsStore = defineStore('sessions', () => {
     }
   }
 
-  async function checkHealth() {
+  function checkHealth() {
+    // 应用框架和对话页同时挂载时，共享同一次检查。
+    healthRequest ??= loadHealth().finally(() => { healthRequest = null })
+    return healthRequest
+  }
+
+  async function loadHealth() {
     try {
       const h = await api.health()
       llmConfigured.value = h.llm_configured
@@ -45,6 +58,7 @@ export const useSessionsStore = defineStore('sessions', () => {
 
   async function remove(id: string) {
     await api.deleteSession(id)
+    listRequest++
     sessions.value = sessions.value.filter((s) => s.id !== id)
   }
 
@@ -55,6 +69,7 @@ export const useSessionsStore = defineStore('sessions', () => {
     llmConfigured,
     modelSetupMessage,
     backendOnline,
+    listFailed,
     refresh,
     refreshUsage,
     checkHealth,

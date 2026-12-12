@@ -321,14 +321,12 @@ test('切换会话会清理草稿，回首页不会沿用旧运行，附件预�
   const watcher = view.slice(view.indexOf('watch(\n  sessionId,'), view.indexOf('function charsToTokens'))
   let change
   const input = { value: '仅限 A' }
-  const preview = { value: 'A 预览' }
   const chat = store({ async getSession() { return detail() } })
-  const register = new Function('watch', 'sessionId', 'input', 'previewPrompt', 'traceRunId', 'chat', watcher)
-  register((id, callback) => { change = callback }, null, input, preview, {}, chat)
+  const register = new Function('watch', 'sessionId', 'input', 'traceRunId', 'chat', watcher)
+  register((id, callback) => { change = callback }, null, input, {}, chat)
   change('B')
   assert.equal(chat.sessionId, 'B')
   assert.equal(input.value, '')
-  assert.equal(preview.value, '')
   chat.activeRunId = 'old'
   change(null)
   assert.equal(chat.sessionId, null)

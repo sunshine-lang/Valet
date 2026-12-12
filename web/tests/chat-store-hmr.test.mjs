@@ -55,6 +55,7 @@ for (const switchAway of [false, true]) {
         async sendMessage(id, text, files, skills, permission, emit) {
           emit({ event: 'run.started', data: { run, user_message: { id: 'user', seq: 1 } } })
           if (switchAway) await chat.open('second')
+          assert.equal(chat.isStreaming(run.id), true)
           emit({ event: 'step.started', data: step })
           emit({ event: 'step.completed', data: { ...step, status: 'ok' } })
           emit({ event: 'message.completed', data: { id: 'reply', role: 'assistant' } })
@@ -64,6 +65,7 @@ for (const switchAway of [false, true]) {
     })()
 
     await chat.send('你好')
+    assert.equal(chat.isStreaming(run.id), false)
     assert.deepEqual(recorded, [['r1', 'running'], ['s1', 'running'], ['s1', 'ok'], ['r1', 'completed']])
     assert.equal(chat.sessionId, switchAway ? 'second' : run.session_id)
     assert.deepEqual(fileRequests, [chat.sessionId])
