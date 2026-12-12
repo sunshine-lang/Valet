@@ -158,7 +158,8 @@ async def test_stream_idle_keeps_partial_answer(client, fake_llm):
 
     assert time.perf_counter() - started < 5
     run = finished_run(events)
-    assert run["status"] == "completed"
+    assert run["status"] == "failed"
+    assert "已保留部分答复" in run["error"]
     assert run["stop_reason"] == "stream_idle"
     assert "".join(data["text"] for name, data in events if name == "message.delta") == "你"
 

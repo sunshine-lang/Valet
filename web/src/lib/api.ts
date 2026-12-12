@@ -157,9 +157,12 @@ export const api = {
   confirm: (
     runId: string,
     toolCallId: string,
+    stepId: string,
     choice: 'once' | 'session' | 'reject',
     onEvent: (e: StreamEvent) => void,
-  ) => streamEvents(`/api/runs/${runId}/confirm`, { tool_call_id: toolCallId, choice }, onEvent),
+  ) => streamEvents(`/api/runs/${runId}/confirm`, { tool_call_id: toolCallId, step_id: stepId, choice }, onEvent),
+  answerOnly: (runId: string, onEvent: (e: StreamEvent) => void) =>
+    streamEvents(`/api/runs/${runId}/answer-only`, {}, onEvent),
   cancelRun: (runId: string) =>
     request<{ cancelled: boolean }>(`/api/runs/${runId}/cancel`, { method: 'POST' }),
 

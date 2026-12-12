@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { createPinia, setActivePinia } from 'pinia'
 import { computed } from 'vue'
 import ts from 'typescript'
-import { loadStore, source } from './chat-harness.mjs'
+import { store, withFetch } from './chat-harness.mjs'
 
 const defer = () => {
   let resolve
@@ -20,22 +19,6 @@ const receipt = (id, state = 'pending', extra = {}) => ({
 const detail = (extra = {}) => ({
   session: { id: 's' }, messages: [], runs: [], pending_inputs: [], pending_confirmation: null, ...extra,
 })
-function store(api, extra = {}) {
-  setActivePinia(createPinia())
-  return loadStore(source, undefined, {
-    api: { async listFiles() { return { files: [] } }, ...api },
-    useSessionsStore: () => ({ refresh() {}, refreshUsage() {} }),
-    useTraceStore: () => ({ upsertRun() {}, upsertStep() {} }),
-    ...extra,
-  })()
-}
-
-// 只替换网络，实际解析项目的 JSON 回执和 SSE。
-const transport = await readFile(new URL('../src/lib/api.ts', import.meta.url), 'utf8')
-const compiled = ts.transpileModule(transport, { compilerOptions: {
-  target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
-} }).outputText.replace(/^export /gm, '')
-const withFetch = (fetch) => new Function('fetch', compiled + '\nreturn {api, ApiError}')(fetch)
 
 test('首条回执丢失先查询，查无记录再用同一编号、原附件、技能和权限重试', async () => {
   const requests = []
@@ -412,8 +395,8 @@ test('附件编码期间审批和继续不能越过待发消息，输入确认�
   chat.sessionId = 's'
   const submitted = chat.send('改口', [{ name: 'a.txt', arrayBuffer: () => encoding.promise }])
   await chat.resolveInput(prior, 'continue')
-  chat.pending = {run_id:'prev'}
-  await chat.confirm('once')
+  chat.pending = {run_id:'prev', step_id:'step'}
+  await chat.confirm('once', 'step')
   assert.deepEqual(requests, [])
   encoding.resolve(new Uint8Array([65]).buffer)
   await submitted

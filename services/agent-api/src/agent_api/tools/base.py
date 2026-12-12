@@ -1,5 +1,5 @@
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -21,6 +21,7 @@ class ToolContext:
     user_skills_dir: Path | None = None
     installed_skills: list[str] | None = None
     processes: Any = None
+    read_versions: dict[str, dict] = field(default_factory=dict)
 
 
 class Tool:

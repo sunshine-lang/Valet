@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { acceptHMRUpdate, defineStore } from 'pinia'
+import { acceptHMRUpdate, createPinia, defineStore, setActivePinia } from 'pinia'
 import ts from 'typescript'
 import { computed, ref } from 'vue'
 
@@ -35,3 +35,20 @@ export function loadStore(code, hot, overrides = {}) {
     ...Object.values(dependencies),
   )
 }
+
+export function store(api, extra = {}) {
+  setActivePinia(createPinia())
+  return loadStore(source, undefined, {
+    api: { async listFiles() { return { files: [] } }, ...api },
+    useSessionsStore: () => ({ refresh() {}, refreshUsage() {} }),
+    useTraceStore: () => ({ upsertRun() {}, upsertStep() {} }),
+    ...extra,
+  })()
+}
+
+// 只替换网络，实际解析项目的 JSON 回执和 SSE。
+const transport = await readFile(new URL('../src/lib/api.ts', import.meta.url), 'utf8')
+const compiled = ts.transpileModule(transport, { compilerOptions: {
+  target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
+} }).outputText.replace(/^export /gm, '')
+export const withFetch = (fetch) => new Function('fetch', compiled + '\nreturn {api, ApiError}')(fetch)

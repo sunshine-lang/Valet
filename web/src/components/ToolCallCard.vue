@@ -16,12 +16,15 @@ const status = computed(() => {
   if (!props.result) return props.live ? 'running' : 'cancelled'
   const r = parsedResult.value as Record<string, unknown> | null
   if (r && typeof r === 'object' && 'error' in r) {
+    if (r.error === 'write_unconfirmed') return 'uncertain'
+    if (r.error === 'dependency_failed' || r.error === 'skipped') return 'skipped'
     if (r.error === 'timeout') return 'timeout'
     if (r.error === 'blocked') return 'blocked'
     if (r.error === 'rejected_by_user') return 'rejected'
     if (r.error === 'interrupted') return 'cancelled'
     return 'error'
   }
+  if (r?.reused === true && ['write_file', 'str_replace'].includes(props.call.name)) return 'reused'
   if (r && typeof r === 'object' && typeof r.process_id === 'string') {
     if (r.status === 'running') return 'background'
     if (r.status === 'timed_out') return 'timeout'
@@ -36,6 +39,9 @@ const STATUS_LABELS: Record<string, string> = {
   background: '已转后台',
   pending: '待确认',
   ok: '完成',
+  reused: '已复用',
+  uncertain: '待核对',
+  skipped: '已跳过',
   error: '失败',
   timeout: '超时',
   blocked: '已拦截',

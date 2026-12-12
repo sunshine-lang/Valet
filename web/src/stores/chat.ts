@@ -2,7 +2,7 @@ import { acceptHMRUpdate, defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { api, ApiError } from '@/lib/api'
-import type { Attachment, InputReceipt, Message, MessageFeedback, PendingConfirmation, Run, StreamEvent, WorkspaceFile } from '@/lib/types'
+import type { Attachment, InputReceipt, Message, MessageFeedback, PendingConfirmation, Run, StreamEvent, WorkspaceFile, WriteReceipt } from '@/lib/types'
 import { useSessionsStore } from './sessions'
 import { useTraceStore } from './traces'
 
@@ -24,6 +24,8 @@ export const useChatStore = defineStore('chat', () => {
   const sessionId = ref<string | null>(null)
   const messages = ref<Message[]>([])
   const outputs = ref<WorkspaceFile[]>([])
+  const writeReceipts = ref<WriteReceipt[]>([])
+  const writesDirty = ref(false)
   let fileRequest = 0
   const runs = ref<Run[]>([])
   const pending = ref<PendingConfirmation | null>(null)
@@ -43,6 +45,7 @@ export const useChatStore = defineStore('chat', () => {
   const creating = new Set<string>()
   const streams = new Set<string>()
   let revision = 0
+  let latestSync = 0
   let openingEvents: StreamEvent[] | null = null
   let poll: ReturnType<typeof setTimeout> | undefined
 
@@ -51,6 +54,27 @@ export const useChatStore = defineStore('chat', () => {
 
   const busy = computed(() => activeRunId.value !== null)
   const runsById = computed(() => Object.fromEntries(runs.value.map((r) => [r.id, r])))
+  const recovery = computed(() => {
+    const run = runs.value.at(-1)
+    if (run?.status !== 'failed' || busy.value || pending.value || inputAction.value ||
+        outgoing.value.length || loading.value || syncFailed.value || writesDirty.value) return null
+    switch (run.stop_reason) {
+      case 'empty_response':
+      case 'incomplete_response':
+      case 'stream_idle':
+      case 'run_timeout':
+        return { runId: run.id, action: 'answer' as const }
+      case 'answer_only_failed':
+      case 'tool_call_conflict':
+        return null
+    }
+    const history = messages.value.filter(m => m.run_id === run.id)
+    const users = history.filter(m => m.role === 'user')
+    if (users.length !== 1 || !users[0]) return null
+    const usedTools = run.tool_calls > 0 || history.some(m => m.role === 'tool' || m.tool_calls?.length) ||
+      writeReceipts.value.some(item => item.run_id === run.id)
+    return { runId: run.id, action: 'rerun' as const, message: users[0], usedTools }
+  })
 
   function reset() {
     clearTimeout(poll)
@@ -64,6 +88,8 @@ export const useChatStore = defineStore('chat', () => {
     sessionId.value = null
     messages.value = []
     outputs.value = []
+    writeReceipts.value = []
+    writesDirty.value = false
     fileRequest++
     runs.value = []
     pending.value = null
@@ -89,7 +115,8 @@ export const useChatStore = defineStore('chat', () => {
   function checkLater(id: string) {
     clearTimeout(poll)
     const detached = activeRunId.value && !streams.has(activeRunId.value)
-    if ((syncFailed.value || detached) && typeof window !== 'undefined') {
+    // 放弃待处理消息等操作也会使之前的快照过期，不能漏掉刚结束的写入。
+    if ((syncFailed.value || detached || (writesDirty.value && !busy.value)) && typeof window !== 'undefined') {
       poll = setTimeout(() => void sync(id), 2000)
     }
   }
@@ -98,6 +125,7 @@ export const useChatStore = defineStore('chat', () => {
     if (sessionId.value !== id) return
     clearTimeout(poll)
     const token = ++revision
+    latestSync = token
     try {
       const detail = await api.getSession(id)
       if (sessionId.value !== id || token !== revision) return
@@ -110,6 +138,9 @@ export const useChatStore = defineStore('chat', () => {
       const active = detail.runs.find(r => r.status === 'running')?.id ?? null
       if (!active && !loading.value && !outputsCurrent) void refreshOutputs(id)
       activeRunId.value = active
+      writeReceipts.value = detail.write_receipts ?? []
+      writesDirty.value = !!active && (writesDirty.value || writeReceipts.value.some(item => item.run_id === active) ||
+        detail.messages.some(m => m.run_id === active && m.tool_calls?.some(call => isWriteTool(call.name))))
       pendingInputs.value = detail.pending_inputs ?? []
       // 回执查询或发送请求断开后，会话快照本身也能证明服务端已保存。
       const local = outgoing.value[0]
@@ -120,7 +151,7 @@ export const useChatStore = defineStore('chat', () => {
     } catch {
       if (sessionId.value === id && token === revision) syncFailed.value = true
     } finally {
-      if (sessionId.value === id) checkLater(id)
+      if (sessionId.value === id && token === latestSync) checkLater(id)
     }
   }
 
@@ -171,6 +202,10 @@ export const useChatStore = defineStore('chat', () => {
     traces.upsertRun(run)
   }
 
+  function isWriteTool(name: string) {
+    return name === 'write_file' || name === 'str_replace'
+  }
+
   function handle(e: StreamEvent) {
     // 草稿和步骤不改变正式消息、收件状态或当前运行，不应打断切回会话时的加载。
     if (e.event !== 'message.delta' && e.event !== 'message.thinking' &&
@@ -212,6 +247,10 @@ export const useChatStore = defineStore('chat', () => {
       case 'step.started':
       case 'step.completed':
         traces.upsertStep(e.data)
+        // 工具步骤只说明尝试过写入，实际结果以服务端的会话回执为准。
+        if (e.data.type === 'tool_call' && isWriteTool(e.data.name)) {
+          writesDirty.value = true
+        }
         break
       case 'confirmation.required':
         pending.value = e.data
@@ -223,7 +262,7 @@ export const useChatStore = defineStore('chat', () => {
         if (activeRunId.value !== e.data.id) break
         activeRunId.value = null
         draft.value = null
-        if (pendingInputs.value.length) void sync(e.data.session_id, true)
+        if (pendingInputs.value.length || writesDirty.value) void sync(e.data.session_id, true)
         break
     }
   }
@@ -400,13 +439,22 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  async function confirm(choice: 'once' | 'session' | 'reject') {
+  async function confirm(choice: 'once' | 'session' | 'reject', stepId: string) {
     const p = pending.value
     const id = sessionId.value
-    if (!p || !id || outgoing.value.length || syncFailed.value) return
+    if (!p || !stepId || p.step_id !== stepId || !id || busy.value || outgoing.value.length || syncFailed.value) return
+    revision++
     pending.value = null
     activeRunId.value = p.run_id
-    await consume(id, emit => api.confirm(p.run_id, p.tool_call_id, choice, emit))
+    await consume(id, emit => api.confirm(p.run_id, p.tool_call_id, stepId, choice, emit))
+  }
+
+  async function answerOnly(runId: string) {
+    const id = sessionId.value
+    if (!id || recovery.value?.action !== 'answer' || recovery.value.runId !== runId) return
+    revision++
+    activeRunId.value = runId
+    await consume(id, emit => api.answerOnly(runId, emit))
   }
 
   async function cancel() {
@@ -432,6 +480,8 @@ export const useChatStore = defineStore('chat', () => {
     sessionId,
     messages,
     outputs,
+    writeReceipts,
+    recovery,
     runs,
     runsById,
     pending,
@@ -453,6 +503,7 @@ export const useChatStore = defineStore('chat', () => {
     forgetSession,
     send,
     confirm,
+    answerOnly,
     cancel,
     setFeedback,
   }

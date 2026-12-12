@@ -27,6 +27,7 @@ from agent_api.agent.runs import (
     load_agent_settings,
 )
 from agent_api.agent.settings import AgentSettings, default_system_prompt, normalize_api_base
+from agent_api.agent.writes import list_write_receipts
 from agent_api.config import get_settings
 from agent_api.db import Database
 from agent_api.llm import MODEL_CATALOG
@@ -147,7 +148,9 @@ async def create_session(db: DbSession, body: CreateSession | None = None) -> di
 
 
 @router.get("/sessions/{session_id}")
-async def get_session_detail(session_id: uuid.UUID, db: DbSession) -> dict[str, Any]:
+async def get_session_detail(
+    session_id: uuid.UUID, db: DbSession, request: Request
+) -> dict[str, Any]:
     session = await db.get(ChatSession, session_id)
     if session is None:
         raise HTTPException(404, "会话不存在")
@@ -187,6 +190,9 @@ async def get_session_detail(session_id: uuid.UUID, db: DbSession) -> dict[str, 
         ],
         "runs": [serialize_run(r) for r in runs],
         "pending_confirmation": pending,
+        "write_receipts": await list_write_receipts(
+            db, session_id, request.app.state.workspace_root
+        ),
     }
 
 
@@ -524,6 +530,7 @@ async def download_session_file(
 
 class ConfirmBody(BaseModel):
     tool_call_id: str
+    step_id: uuid.UUID | None = None
     approved: bool | None = None
     choice: Literal["once", "session", "reject"] | None = None
 
@@ -542,12 +549,24 @@ class ConfirmBody(BaseModel):
 @router.post("/runs/{run_id}/confirm")
 async def confirm_tool_call(run_id: uuid.UUID, body: ConfirmBody, manager: Manager):
     try:
-        stream = await manager.confirm(run_id, body.tool_call_id, body.resolved())
+        stream = await manager.confirm(
+            run_id, body.tool_call_id, body.resolved(), step_id=body.step_id
+        )
     except RunNotFound as e:
         raise HTTPException(404, str(e)) from e
     except RunConflict as e:
         raise HTTPException(409, str(e)) from e
     return _sse(stream)
+
+
+@router.post("/runs/{run_id}/answer-only")
+async def answer_only(run_id: uuid.UUID, manager: Manager):
+    try:
+        return _sse(await manager.answer_only(run_id))
+    except RunNotFound as e:
+        raise HTTPException(404, str(e)) from e
+    except RunConflict as e:
+        raise HTTPException(409, str(e)) from e
 
 
 @router.post("/runs/{run_id}/cancel")

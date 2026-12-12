@@ -164,12 +164,20 @@ export interface PendingConfirmation {
   action?: string
 }
 
+export interface WriteReceipt {
+  run_id: string
+  step_id: string
+  path: string
+  state: 'written' | 'reused' | 'uncertain' | 'changed' | 'not_written'
+}
+
 export interface SessionDetail {
   session: ChatSession
   messages: Message[]
   runs: Run[]
   pending_confirmation: PendingConfirmation | null
   pending_inputs: InputReceipt[]
+  write_receipts: WriteReceipt[]
 }
 
 export interface SkillInfo {

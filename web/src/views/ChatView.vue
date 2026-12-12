@@ -25,7 +25,7 @@ import TraceDrawer from '@/components/TraceDrawer.vue'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { formatCost, formatTokens, STOP_REASON_LABELS } from '@/lib/format'
-import type { AgentConfig, Attachment, Message, ProviderInfo, Run, ToolInfo } from '@/lib/types'
+import type { AgentConfig, Attachment, Message, ProviderInfo, Run, ToolInfo, WriteReceipt } from '@/lib/types'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
 
@@ -96,7 +96,7 @@ const emptyPlaceholder = computed(() =>
 
 const composerPlaceholder = computed(() => {
   if (chat.pending) return '有待确认的操作；直接发新消息会作废它'
-  if (chat.busy) return '插一句，这轮结束后接着处理'
+  if (chat.busy) return '插一句，消息会先保存'
   return `给 ${agentName.value} 发消息…`
 })
 
@@ -214,6 +214,29 @@ const groups = computed<RunGroup[]>(() => {
 })
 
 const latestRunId = computed(() => chat.runs.at(-1)?.id ?? null)
+const writeLabels: Record<WriteReceipt['state'], string> = {
+  written: '已写入',
+  reused: '已复用上次写入',
+  uncertain: '写入待核对',
+  changed: '写入后文件已改变',
+  not_written: '未写入',
+}
+
+function visibleAnswers(g: RunGroup) {
+  const error = g.run?.status === 'failed' ? g.run.error?.trim() : null
+  return g.assistant.filter(m => m.content?.trim() && m.content.trim() !== error)
+}
+
+const confirmingRun = ref<string | null>(null)
+watch(() => chat.recovery?.runId, () => { confirmingRun.value = null })
+
+function rerun(id: string) {
+  const action = chat.recovery
+  if (action?.action !== 'rerun' || action.runId !== id || confirmingRun.value !== id) return
+  confirmingRun.value = null
+  const m = action.message
+  void submit(m.content, m.attachments ?? [], m.skill_names ?? [])
+}
 
 function isLive(g: RunGroup) {
   return !!g.run && g.run.id === chat.activeRunId
@@ -267,7 +290,7 @@ function useProbe(prompt: string) {
 
 watch(
   () => [chat.messages.length, chat.pendingInputs.length, chat.outgoing.length,
-    chat.draft?.text.length, chat.thinking?.text.length, chat.pending?.tool_call_id],
+    chat.draft?.text.length, chat.thinking?.text.length, chat.pending?.step_id, chat.writeReceipts.length, chat.activeRunId],
   async () => {
     if (!stickToBottom.value) return
     await nextTick()
@@ -418,7 +441,18 @@ watch(
               </RunActivity>
 
               <div
-                v-for="m in g.assistant.filter((item) => item.content)"
+                v-for="item in chat.writeReceipts.filter(r => r.run_id === g.run?.id)"
+                :key="item.step_id"
+                class="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground"
+                :class="{ 'text-amber-700 dark:text-amber-400': item.state === 'uncertain' }"
+              >
+                <span class="font-medium">{{ writeLabels[item.state] }}</span>
+                <span class="wrap-anywhere font-mono">{{ item.path }}</span>
+                <span v-if="item.state === 'uncertain'">请先核对文件，避免重复写入。</span>
+              </div>
+
+              <div
+                v-for="m in visibleAnswers(g)"
                 :key="m.id"
                 class="space-y-1"
               >
@@ -427,7 +461,7 @@ watch(
               </div>
 
               <MarkdownText
-                v-if="chat.draft && chat.draft.runId === g.run?.id"
+                v-if="chat.draft?.text.trim() && chat.draft.runId === g.run?.id"
                 :source="chat.draft.text"
                 streaming
                 class="text-[14px] leading-7"
@@ -435,29 +469,37 @@ watch(
 
               <ConfirmationCard
                 v-if="chat.pending && chat.pending.run_id === g.run?.id"
+                :key="chat.pending.step_id"
                 :pending="chat.pending"
                 :disabled="chat.busy || !!chat.outgoing.length || chat.syncFailed"
                 @decide="chat.confirm"
               />
 
               <div
-                v-if="g.run?.status === 'failed' && g.run.error"
-                class="flex flex-wrap items-center gap-3 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                v-if="g.run?.status === 'failed' && !isLive(g)"
+                class="space-y-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs leading-5"
               >
-                <p class="min-w-0 flex-1">{{ g.run.error }}</p>
-                <button
-                  v-if="g.users.length === 1 && g.users[0]"
-                  type="button"
-                  class="font-medium text-foreground underline-offset-4 hover:underline"
-                  @click="submit(g.users[0].content, g.users[0].attachments ?? [], g.users[0].skill_names ?? [])"
-                >
-                  重新执行
-                </button>
+                <p class="wrap-anywhere text-destructive">{{ g.run.error?.trim() || STOP_REASON_LABELS[g.run.stop_reason ?? ''] || '任务未完成' }}</p>
+                <template v-if="chat.recovery?.runId === g.run.id">
+                  <div v-if="chat.recovery.action === 'answer'" class="flex flex-wrap items-center gap-2">
+                    <span>只根据已有结果补一次回答，不会重新执行操作。</span>
+                    <Button size="sm" variant="outline" @click="chat.answerOnly(g.run.id)">仅补答</Button>
+                  </div>
+                  <div v-else-if="confirmingRun === g.run.id" class="flex flex-wrap items-center gap-2">
+                    <span>{{ chat.recovery.usedTools ? '重新执行可能再次写入文件或运行命令，请先核对已有结果。' : '将重新发送原消息，开始一次新任务。' }}</span>
+                    <Button size="sm" variant="outline" @click="rerun(g.run.id)">确认重新执行</Button>
+                    <Button size="sm" variant="ghost" @click="confirmingRun = null">取消</Button>
+                  </div>
+                  <Button v-else size="sm" variant="outline" @click="confirmingRun = g.run.id">重新执行</Button>
+                </template>
               </div>
 
+              <p v-if="g.run?.status === 'completed' && g.run.stop_reason === 'stream_idle'" class="text-xs text-amber-700 dark:text-amber-400">
+                模型停止输出，回答可能不完整。
+              </p>
               <div v-if="g.run && !isLive(g)" class="flex flex-wrap items-center gap-2 pt-1 text-[11.5px] text-muted-foreground">
-                <StatusBadge v-if="g.run.status !== 'completed' || g.run.stop_reason !== 'final_answer'" :status="g.run.status" />
-                <span v-if="g.run.stop_reason && g.run.stop_reason !== 'final_answer'">
+                <StatusBadge v-if="g.run.status !== 'failed' && (g.run.status !== 'completed' || g.run.stop_reason !== 'final_answer')" :status="g.run.status" />
+                <span v-if="g.run.status !== 'failed' && g.run.stop_reason && !['final_answer', 'stream_idle'].includes(g.run.stop_reason)">
                   {{ STOP_REASON_LABELS[g.run.stop_reason] ?? g.run.stop_reason }}
                 </span>
                 <span class="tabular-nums">{{ formatTokens(g.run.input_tokens + g.run.output_tokens) }} tokens</span>

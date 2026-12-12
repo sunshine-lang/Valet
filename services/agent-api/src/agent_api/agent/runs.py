@@ -285,8 +285,40 @@ class RunManager:
             run, message = await self._begin(db, session, item, settings)
             return await self._start_stream(run, message, client_id)
 
+    async def answer_only(self, run_id: uuid.UUID) -> EventStream:
+        """只给最近一次未形成答复的任务补答一次，不创建用户消息或重放操作。"""
+        async with self._lock, self.db.sessionmaker() as db:
+            run = await db.get(Run, run_id)
+            if run is None:
+                raise RunNotFound("运行不存在")
+            if run.status != "failed" or run.stop_reason not in {
+                "empty_response", "incomplete_response", "stream_idle", "run_timeout",
+            }:
+                raise RunConflict("这次运行不需要补答，或已尝试过补答")
+            latest = await db.scalar(
+                select(Run.id).where(Run.session_id == run.session_id)
+                .order_by(Run.started_at.desc()).limit(1)
+            )
+            if latest != run_id or await self._active(db, run.session_id):
+                raise RunConflict("对话已有新任务，请先核对当前会话")
+            previous = self._tasks.get(run_id)
+            if previous is not None:
+                await previous
+            reason = run.stop_reason
+            run.status = "running"
+            run.stop_reason = run.error = run.ended_at = run.duration_ms = None
+            await db.commit()
+            stream = EventStream()
+            await stream.emit("run.resumed", {"run": serialize_run(run)})
+            self._spawn(run.id, run.session_id, stream, None, reason)
+            return stream
+
     async def confirm(
-        self, run_id: uuid.UUID, tool_call_id: str, choice: Literal["once", "session", "reject"]
+        self,
+        run_id: uuid.UUID,
+        tool_call_id: str,
+        choice: Literal["once", "session", "reject"],
+        step_id: uuid.UUID | None = None,
     ) -> EventStream:
         async with self._lock:
             async with self.db.sessionmaker() as s:
@@ -295,14 +327,27 @@ class RunManager:
                     raise RunNotFound("运行不存在")
                 if run.status != "awaiting_confirmation":
                     raise RunConflict(f"运行当前状态为 {run.status}，无法确认")
-                pending = await s.scalar(
-                    select(Step).where(
-                        Step.run_id == run_id, Step.name == "confirmation_required",
-                        Step.status == "pending",
-                    ).order_by(Step.seq.desc()).limit(1)
+                cards = list(
+                    await s.scalars(
+                        select(Step).where(
+                            Step.run_id == run_id, Step.type == "guardrail",
+                            Step.name == "confirmation_required",
+                        )
+                    )
                 )
-                if pending is None or pending.input.get("tool_call_id") != tool_call_id:
+                pending = [card for card in cards if card.status == "pending"]
+                if (
+                    len(pending) != 1
+                    or (pending[0].input or {}).get("tool_call_id") != tool_call_id
+                    or (step_id is not None and pending[0].id != step_id)
+                ):
                     raise RunConflict("确认卡片已经失效，请刷新后查看当前待确认的操作")
+                # 模型可能在下一批复用调用号。旧客户端只有在该编号从未重用时才可确认。
+                if step_id is None and any(
+                    c.id != pending[0].id and (c.input or {}).get("tool_call_id") == tool_call_id
+                    for c in cards
+                ):
+                    raise RunConflict("这个调用编号对应多张确认卡，请刷新后使用当前卡片")
                 # 上一段运行可能刚发布了卡片、还没关闭事件流。
                 previous = self._tasks.get(run_id)
                 if previous is not None:
@@ -315,7 +360,7 @@ class RunManager:
             await stream.emit("run.resumed", {"run": serialize_run(run)})
             self._spawn(
                 run_id, run.session_id, stream,
-                Confirmation(tool_call_id=tool_call_id, choice=choice),
+                Confirmation(tool_call_id=tool_call_id, choice=choice, step_id=pending[0].id),
             )
             return stream
 
@@ -347,6 +392,7 @@ class RunManager:
         session_id: uuid.UUID,
         stream: EventStream,
         confirmation: Confirmation | None,
+        supplement: str | None = None,
     ) -> None:
         # 这里只保存当前执行期间新收到的记录编号，审批恢复或重启不自动重放旧输入。
         inbox: list[int] = []
@@ -356,7 +402,7 @@ class RunManager:
         async def _run() -> None:
             try:
                 await self.runner.execute(
-                    run_id, stream.emit, confirmation, inbox, live.cancellation
+                    run_id, stream.emit, confirmation, inbox, live.cancellation, supplement
                 )
             finally:
                 self._tasks.pop(run_id, None)

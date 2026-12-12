@@ -5,9 +5,15 @@ from pathlib import Path
 from typing import Any
 
 from agent_api.models import Message
+from agent_api.permissions import FILE_WRITE
 from agent_api.tracing.recorder import iso_utc
 from agent_api.uploads import public_attachment, user_llm_content
 
+UNCONFIRMED_WRITE = json.dumps(
+    {"error": "write_unconfirmed",
+     "message": "缺少写入回执，文件可能已改变。先核对文件，未经用户确认不要重做。"},
+    ensure_ascii=False,
+)
 INTERRUPTED_RESULT = json.dumps(
     {"error": "interrupted", "message": "该工具调用未执行完成（运行被取消或中断）"},
     ensure_ascii=False,
@@ -146,17 +152,18 @@ def to_llm_messages(
     被取消、中断或被新消息打断的调用没有结果，这里补上一条「未完成」结果，避免接口报错。
     """
     out: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-    open_calls: list[str] = []
+    open_calls: dict[str, str] = {}
 
     def flush_open_calls() -> None:
-        for call_id in open_calls:
-            out.append({"role": "tool", "tool_call_id": call_id, "content": INTERRUPTED_RESULT})
+        for call_id, tool in open_calls.items():
+            result = UNCONFIRMED_WRITE if tool in FILE_WRITE else INTERRUPTED_RESULT
+            out.append({"role": "tool", "tool_call_id": call_id, "content": result})
         open_calls.clear()
 
     for m in history:
         if m.role == "tool":
             if m.tool_call_id in open_calls:
-                open_calls.remove(m.tool_call_id)
+                del open_calls[m.tool_call_id]
                 out.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content})
             continue
         flush_open_calls()
@@ -189,7 +196,7 @@ def to_llm_messages(
                     }
                     for tc in m.tool_calls
                 ]
-                open_calls.extend(tc["id"] for tc in m.tool_calls)
+                open_calls.update((tc["id"], tc["name"]) for tc in m.tool_calls)
             out.append(msg)
     flush_open_calls()
     return out
