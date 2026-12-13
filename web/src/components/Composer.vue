@@ -33,6 +33,8 @@ import { cn } from '@/lib/utils'
 const props = withDefaults(
   defineProps<{
     busy?: boolean
+    stopping?: boolean
+    awaitingApproval?: boolean
     configPending?: boolean
     disabled?: boolean
     hero?: boolean
@@ -342,6 +344,7 @@ defineExpose({ focus, draftState })
             :placeholder="placeholder"
             :disabled="disabled"
             aria-label="消息"
+            :aria-describedby="awaitingApproval ? 'approval-consequence' : undefined"
             :aria-controls="slashOpen ? 'composer-slash-list' : undefined"
             :aria-activedescendant="slashOpen && slashMatches.length ? 'composer-slash-' + slashIndex : undefined"
             rows="1"
@@ -467,8 +470,9 @@ defineExpose({ focus, draftState })
               size="icon-sm"
               class="size-[34px] rounded-full"
               :variant="canSend ? 'outline' : 'default'"
-              aria-label="停止回复"
-              title="停止回复"
+              :disabled="stopping"
+              :aria-label="stopping ? '正在停止' : '停止回复'"
+              :title="stopping ? '正在停止' : '停止回复'"
               @click="emit('stop')"
             >
               <SquareIcon class="size-[13px] fill-current" />

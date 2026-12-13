@@ -421,6 +421,7 @@ test('附件编码期间审批和继续不能越过待发消息，输入确认�
     async getSession() { return detail({pending_inputs:[prior]}) },
   })
   chat.sessionId = 's'
+  chat.pendingInputs = [prior]
   const submitted = chat.send('改口', [{ name: 'a.txt', arrayBuffer: () => encoding.promise }])
   await chat.resolveInput(prior, 'continue')
   chat.pending = {run_id:'prev', step_id:'step'}
@@ -567,6 +568,7 @@ test('恢复已收输入后按服务端实际权限更新，下一条不会自�
   })
   await chat.open('s')
   assert.equal(chat.permissionMode, 'full')
+  chat.pendingInputs = [prior]
   await chat.resolveInput(prior, 'continue')
   assert.equal(chat.permissionMode, 'ask')
   assert.equal(chat.messages[0].id, user.id)
@@ -591,6 +593,7 @@ test('恢复时迟到的权限响应不能覆盖其他会话或正在编辑的�
   })
   chat.sessionId = 's'
   chat.permissionMode = 'full'
+  chat.pendingInputs = [receipt('prior')]
   const resuming = chat.resolveInput(receipt('prior'), 'continue')
   await waiting.promise
   await chat.open('B')
@@ -618,6 +621,7 @@ test('恢复时未能确认权限会等待重新同步，不静默沿用临时�
   })
   chat.sessionId = 's'
   chat.permissionMode = 'full'
+  chat.pendingInputs = [receipt('prior')]
   await chat.resolveInput(receipt('prior'), 'continue')
   assert.equal(chat.syncFailed, true)
   await chat.open('s')

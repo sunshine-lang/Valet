@@ -74,7 +74,7 @@ const suggestions = [
 ]
 
 const composerPlaceholder = computed(() => {
-  if (chat.pending) return '发送新消息会取消当前待确认的操作…'
+  if (chat.pending) return '提出其他要求…'
   if (chat.busy) return '补充要求，按 Enter 追加到本轮…'
   return `给 ${agentName.value} 发消息…`
 })
@@ -385,7 +385,7 @@ function applySuggestion(prompt: string) {
                       v-if="chat.pending && chat.pending.run_id === group.run?.id"
                       :key="chat.pending.step_id"
                       :pending="chat.pending"
-                      :disabled="chat.busy || !!chat.outgoing.length || chat.syncFailed"
+                      :disabled="chat.busy || chat.deciding || !!chat.outgoing.length || chat.syncFailed"
                       @decide="chat.confirm"
                     />
 
@@ -441,8 +441,9 @@ function applySuggestion(prompt: string) {
               aria-live="polite"
             >
               <UserMessage :text="item.content" :files="item.attachments" :skills="item.skill_names" :skill-titles="skillTitles">
-                <span>{{ item.awaiting_response ? '已保存，尚未收到模型回应' : '已保存，待处理' }}</span>
+                <span>{{ item.awaiting_response ? '已收件，尚未收到模型回应' : '已收件，待处理' }}</span>
                 <template v-if="!chat.busy && !chat.pending">
+                  <span class="basis-full text-right">继续会另开一轮处理这条消息。</span>
                   <Button size="sm" variant="outline" :disabled="!!chat.inputAction || !!chat.outgoing.length || chat.syncFailed" @click="chat.resolveInput(item, 'continue')">继续处理</Button>
                   <Button size="sm" variant="ghost" :disabled="!!chat.inputAction || !!chat.outgoing.length || chat.syncFailed" @click="chat.resolveInput(item, 'discard')">放弃</Button>
                 </template>
@@ -515,6 +516,13 @@ function applySuggestion(prompt: string) {
       <p v-if="differentDefault && activeConfig" role="status" class="text-xs leading-5 text-muted-foreground wrap-anywhere">
         本轮继续使用 {{ activeConfig.provider }} / {{ activeConfig.model }}（思考强度{{ effortLabel(activeConfig.thinking_effort) }}）。新设置从下一轮生效。
       </p>
+      <p v-if="chat.pending" id="approval-consequence" role="status" class="flex items-center gap-1.5 px-1 text-xs leading-5 text-amber-800 dark:text-amber-400">
+        <CircleAlertIcon class="size-3.5 shrink-0" />
+        {{ chat.deciding ? '正在提交审批决定…' : '发送新消息会取消上方待确认的操作。' }}
+      </p>
+      <p v-else-if="chat.stopping" role="status" class="px-1 text-xs text-muted-foreground">
+        已请求停止，正在核对本轮结果…
+      </p>
       <Composer
         :key="sessionId ?? 'new'"
         v-if="!isEmpty || modelReady"
@@ -524,7 +532,9 @@ function applySuggestion(prompt: string) {
         v-model:selected-skills="input.skills"
         :hero="isEmpty"
         :busy="chat.busy"
-        :config-pending="savingConfig || !agentConfig"
+        :stopping="chat.stopping"
+        :awaiting-approval="!!chat.pending"
+        :config-pending="savingConfig || !agentConfig || chat.deciding"
         :disabled="!modelReady || chat.loading || !!chat.inputAction || chat.syncFailed"
         :model="agentConfig?.model"
         :provider="provider"
