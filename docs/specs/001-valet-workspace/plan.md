@@ -81,6 +81,8 @@
 4. `POST /api/sessions/{id}/messages` 既可返回流也可返回收件信息。插话带 `target_run_id`。回执未知先查 `GET /api/sessions/{id}/inputs/{client_message_id}`。核实未收后才用原编号重试。服务端待处理项走 `continue` 或 `discard`，不得自动并入下一条。
 5. 审批与停止使用现有 `/api/runs/{id}/confirm`、`/cancel`。遵守 [收件权限规则](../../../services/agent-api/src/agent_api/agent/inbox.py)，追加或恢复不得提权。历史详情走 `GET /api/runs/{id}`，活动运行合并实时事件。先以单个非模态详情完成第二阶段，第三阶段再把同一视图装入标签。
 
+T07 已将编辑检查集中在 [composerState](../../../web/src/lib/composerState.ts)。待确认条目保留首次编码结果，按会话和消息双重核对回执。见[验收记录](evidence/t07/README.md)。
+
 ## 5. 第三阶段的接口缺口
 
 下表右列是拟议方案。开发前用契约测试确认，不预设接口已存在。

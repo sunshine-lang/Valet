@@ -8,7 +8,7 @@
 
 第一阶段 T01–T05 已集成，待用户体验评审。可查看[首页与导航](001-valet-workspace/evidence/t01-t02/README.md)、[设置、外观与快捷键](001-valet-workspace/evidence/t03-t04/README.md)及[模型连接与配置](001-valet-workspace/evidence/t05/README.md)的实测记录。真实模型任务按第二阶段单独验证。
 
-第二阶段已完成 [T06 会话草稿](001-valet-workspace/evidence/t06/README.md)，下一项为 T07 输入与发送。
+第二阶段已完成 [T06 会话草稿](001-valet-workspace/evidence/t06/README.md)和 [T07 输入与发送](001-valet-workspace/evidence/t07/README.md)，下一项为 T08 中途控制。
 
 | 需要回答的问题 | 阅读入口 |
 | --- | --- |
