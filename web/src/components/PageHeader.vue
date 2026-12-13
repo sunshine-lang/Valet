@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { SidebarTrigger } from '@/components/ui/sidebar'
+import { SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
 
-defineProps<{ title: string; subtitle?: string }>()
+defineProps<{ title?: string; homeLabel: string }>()
+const { isMobile, open } = useSidebar()
 </script>
 
 <template>
-  <header class="flex h-14 shrink-0 items-center justify-between gap-3 border-b px-4 sm:px-6">
+  <header
+    class="flex h-(--workspace-header-height) shrink-0 items-center justify-between gap-2 px-3"
+    :class="title && 'border-b'"
+  >
     <div class="flex min-w-0 items-center gap-2">
-      <SidebarTrigger class="-ml-1 md:hidden" aria-label="打开导航" />
-      <h1 class="truncate text-base font-semibold tracking-tight">{{ title }}</h1>
-      <span v-if="subtitle" class="truncate text-xs text-muted-foreground">{{ subtitle }}</span>
+      <SidebarTrigger v-if="isMobile || !open" class="-ml-1" aria-label="展开侧栏" />
+      <h1 v-if="title" class="truncate text-sm font-semibold">{{ title }}</h1>
+      <span v-else-if="isMobile || !open" class="truncate text-sm font-semibold">{{ homeLabel }}</span>
     </div>
     <div class="flex items-center gap-2">
       <slot name="actions" />

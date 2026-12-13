@@ -21,6 +21,7 @@ import {
   InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupTextarea,
 } from '@/components/ui/input-group'
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { composerState } from '@/lib/composerState'
 import { cn } from '@/lib/utils'
 
 interface CatalogSkill {
@@ -41,7 +42,6 @@ const props = withDefaults(
     effort?: string
     permission?: 'ask' | 'assist' | 'full'
     allowImages?: boolean
-    previewText?: string
     skills?: CatalogSkill[]
     context?: {
       limit: number
@@ -61,7 +61,6 @@ const props = withDefaults(
     effort: 'high',
     permission: 'assist',
     allowImages: false,
-    previewText: '',
     skills: () => [],
     context: () => ({ limit: 131_072, system: 0, tools: 0, messages: 0, skills: 0 }),
   },
@@ -96,9 +95,8 @@ const slashList = ref<HTMLElement>()
 const text = defineModel<string>({ default: '' })
 const slashIndex = ref(0)
 const slashOpen = ref(false)
-const canSend = computed(() => (
-  !props.disabled && !!(text.value.trim() || pending.value.length || selectedSkills.value.length)
-))
+const draftState = computed(() => composerState(text.value, pending.value.length, selectedSkills.value.length))
+const canSend = computed(() => !props.disabled && draftState.value.canSend)
 
 const efforts = [
   { id: 'off', label: '关闭' },
@@ -110,26 +108,28 @@ const efforts = [
 
 const permissions = [
   {
-    id: 'ask' as const,
+    id: 'ask',
     label: '请求批准',
+    shortLabel: '询问',
     detail: '编辑外部文件和使用互联网时始终询问',
     icon: HandIcon,
   },
   {
-    id: 'assist' as const,
+    id: 'assist',
     label: '帮我批准',
+    shortLabel: '自动',
     detail: '仅对检测到的风险操作请求批准',
     icon: ShieldCheckIcon,
   },
   {
-    id: 'full' as const,
+    id: 'full',
     label: '完全访问权限',
+    shortLabel: '全权',
     detail: '可不受限制地访问互联网和项目外的文件',
     icon: TriangleAlertIcon,
   },
-]
-const permissionLabel = computed(() => permissions.find((item) => item.id === props.permission)?.label ?? '帮我批准')
-const permissionIcon = computed(() => permissions.find((item) => item.id === props.permission)?.icon ?? ShieldCheckIcon)
+] as const
+const currentPermission = computed(() => permissions.find((item) => item.id === props.permission) ?? permissions[1])
 
 const contextParts = computed(() => {
   const base = props.context
@@ -148,6 +148,7 @@ const contextParts = computed(() => {
 const modelLabel = computed(
   () => modelOptions.value.find((item) => item.id === props.model)?.label || props.model || '选择模型',
 )
+const shortModelLabel = computed(() => modelLabel.value.replace(/^DeepSeek (?=V\d)/, ''))
 const effortLabel = computed(() => efforts.find((item) => item.id === props.effort)?.label ?? '高')
 
 const modelOptions = computed(() => {
@@ -324,7 +325,7 @@ function focus() {
   form.value?.querySelector('textarea')?.focus()
 }
 
-defineExpose({ focus })
+defineExpose({ focus, draftState })
 </script>
 
 <template>
@@ -333,17 +334,17 @@ defineExpose({ focus })
       <form
         ref="form"
         aria-label="消息输入区"
-        class="min-w-0"
+        class="@container min-w-0"
         @submit.prevent="submit"
         @dragover.prevent="dragging = !disabled"
         @dragleave="dragging = false"
         @drop="onDrop"
       >
-        <InputGroup :class="cn(dragging && 'border-ring ring-3 ring-ring/50')">
+        <InputGroup class="composer-box" :data-dragging="dragging || undefined">
           <InputGroupAddon
-            v-if="pending.length || selectedSkills.length"
+            v-if="draftState.hasContext"
             align="block-start"
-            class="max-h-36 flex-wrap overflow-y-auto"
+            class="max-h-36 flex-wrap gap-1.5 overflow-y-auto px-3 pt-3 pb-0"
           >
             <Attachment v-for="item in pending" :key="item.key" size="sm" class="max-w-56 flex-nowrap">
               <AttachmentMedia :variant="item.preview ? 'image' : 'icon'">
@@ -376,29 +377,35 @@ defineExpose({ focus })
 
           <InputGroupTextarea
             v-model="text"
-            :placeholder="previewText || placeholder"
+            :placeholder="placeholder"
             :disabled="disabled"
             aria-label="消息"
             :aria-controls="slashOpen ? 'composer-slash-list' : undefined"
             :aria-activedescendant="slashOpen && slashMatches.length ? 'composer-slash-' + slashIndex : undefined"
             rows="1"
-            :class="cn('max-h-60 px-3 pt-3', hero ? 'min-h-24' : 'min-h-14')"
+            :class="cn(
+              'max-h-[140px] px-[18px] pt-[15px] pb-[9px] text-[15px] leading-[1.55] md:text-[15px] @max-[426px]:px-4 @max-[426px]:text-base',
+              hero ? 'min-h-[83px]' : 'min-h-[61px]',
+            )"
             @focus="slashOpen = slashQuery !== null"
             @keydown="onKeydown"
             @paste="onPaste"
           />
 
-          <InputGroupAddon align="block-end" class="gap-1 pt-1">
+          <InputGroupAddon
+            align="block-end"
+            class="gap-[3px] px-2.5 pt-0 pb-[9px] text-(--workspace-muted) @max-[426px]:gap-0 @max-[426px]:px-2 @max-[280px]:flex-wrap"
+          >
             <Popover v-model:open="attachOpen">
               <PopoverTrigger as-child>
                 <InputGroupButton
                   size="icon-sm"
-                  variant="outline"
+                  class="rounded-full text-foreground"
                   aria-label="添加附件或技能"
                   title="添加附件或技能"
                   :disabled="disabled || busy"
                 >
-                  <PlusIcon />
+                  <PlusIcon class="size-5" />
                 </InputGroupButton>
               </PopoverTrigger>
               <PopoverContent
@@ -452,13 +459,18 @@ defineExpose({ focus })
               <DropdownMenuTrigger as-child>
                 <InputGroupButton
                   size="sm"
-                  class="h-8 max-md:w-8 max-md:px-0"
+                  :class="cn(
+                    'h-8 gap-1 rounded-lg px-1.5 text-[12.5px] font-normal @max-[426px]:px-1',
+                    permission === 'full' && 'text-destructive hover:text-destructive',
+                  )"
                   :disabled="disabled"
-                  :aria-label="permissionLabel"
-                  :title="permissionLabel"
+                  :aria-label="currentPermission.label"
+                  :title="currentPermission.label"
                 >
-                  <component :is="permissionIcon" :class="permission === 'full' && 'text-destructive'" />
-                  <span class="hidden md:inline">{{ permissionLabel }}</span>
+                  <component :is="currentPermission.icon" class="size-[15px]" />
+                  <span class="@max-[426px]:hidden">{{ currentPermission.label }}</span>
+                  <span class="text-xs @min-[426px]:hidden">{{ currentPermission.shortLabel }}</span>
+                  <ChevronDownIcon class="size-[13px] @max-[426px]:hidden" />
                 </InputGroupButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent side="top" align="start" :collision-padding="12" class="w-72 max-w-[calc(100vw-1.5rem)]">
@@ -485,13 +497,13 @@ defineExpose({ focus })
               <DropdownMenuTrigger as-child>
                 <InputGroupButton
                   size="sm"
-                  class="ml-auto h-8 min-w-0 shrink gap-1 px-1.5"
+                  class="ml-auto h-8 min-w-0 shrink rounded-lg px-1 text-[12.5px] text-foreground @max-[426px]:text-xs"
                   :disabled="disabled || configPending || !modelOptions.length"
                   :aria-label="'选择模型，当前 ' + modelLabel"
                   :title="modelLabel"
                 >
-                  <span class="truncate">{{ modelLabel }}</span>
-                  <ChevronDownIcon class="max-sm:hidden" />
+                  <span class="truncate @max-[426px]:hidden">{{ modelLabel }}</span>
+                  <span class="truncate @min-[426px]:hidden">{{ shortModelLabel }}</span>
                 </InputGroupButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent side="top" align="end" :collision-padding="12" class="w-64 max-w-[calc(100vw-1.5rem)]">
@@ -507,12 +519,12 @@ defineExpose({ focus })
               <DropdownMenuTrigger as-child>
                 <InputGroupButton
                   size="sm"
-                  class="h-8 gap-1 px-1.5"
+                  class="mr-1 h-8 gap-1 rounded-lg px-1 text-[12.5px] font-normal @max-[426px]:text-xs"
                   :disabled="disabled || configPending"
                   :aria-label="'思考强度，当前 ' + effortLabel"
                   title="思考强度"
                 >
-                  {{ effortLabel }}<ChevronDownIcon class="max-sm:hidden" />
+                  {{ effortLabel }}<ChevronDownIcon class="size-[13px] @max-[346px]:hidden" />
                 </InputGroupButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent side="top" align="end" :collision-padding="12" class="w-36">
@@ -528,23 +540,25 @@ defineExpose({ focus })
             <InputGroupButton
               v-if="busy"
               size="icon-sm"
+              class="size-[34px] rounded-full"
               :variant="canSend ? 'outline' : 'default'"
               aria-label="停止回复"
               title="停止回复"
               @click="emit('stop')"
             >
-              <SquareIcon class="fill-current" />
+              <SquareIcon class="size-[13px] fill-current" />
             </InputGroupButton>
             <InputGroupButton
               v-if="!busy || canSend"
               size="icon-sm"
               type="submit"
               variant="default"
+              class="size-[34px] rounded-full disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
               :disabled="!canSend"
               :aria-label="busy ? '追加消息' : '发送消息'"
               :title="busy ? '追加消息（Enter）' : '发送（Enter）'"
             >
-              <ArrowUpIcon />
+              <ArrowUpIcon class="size-[19px]" />
             </InputGroupButton>
           </InputGroupAddon>
         </InputGroup>
@@ -584,3 +598,28 @@ defineExpose({ focus })
     </PopoverContent>
   </Popover>
 </template>
+
+<style scoped>
+.composer-box {
+  background: var(--workspace-input);
+  border-color: var(--workspace-edge);
+  border-radius: var(--workspace-composer-radius);
+  box-shadow: var(--workspace-shadow);
+  transition: border-color 180ms, box-shadow 180ms;
+}
+
+.composer-box:focus-within {
+  border-color: color-mix(in srgb, var(--workspace-edge) 78%, var(--workspace-muted));
+  box-shadow: var(--workspace-shadow-focus);
+}
+
+.composer-box[data-dragging] {
+  outline: 2px solid var(--ring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-box {
+    transition: none;
+  }
+}
+</style>

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { SidebarTrigger } from '@/components/ui/sidebar'
+import { SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
 import { cn } from '@/lib/utils'
 
 defineProps<{ title: string; wide?: boolean }>()
+const { isMobile, open } = useSidebar()
 </script>
 
 <template>
@@ -15,7 +16,7 @@ defineProps<{ title: string; wide?: boolean }>()
     >
       <header class="flex min-h-9 flex-wrap items-center justify-between gap-3">
         <div class="flex min-w-0 items-center gap-2">
-          <SidebarTrigger class="-ml-1 md:hidden" aria-label="打开导航" />
+          <SidebarTrigger v-if="isMobile || !open" class="-ml-1" aria-label="展开侧栏" />
           <h1 class="text-xl font-semibold tracking-tight sm:text-2xl">{{ title }}</h1>
         </div>
         <div v-if="$slots.actions" class="flex flex-wrap items-center gap-2">

@@ -43,7 +43,8 @@ export const useChatStore = defineStore('chat', () => {
   const pendingInputs = ref<InputReceipt[]>([])
   const inputAction = ref<string | null>(null)
   const creating = new Set<string>()
-  const streams = new Set<string>()
+  const streams = ref(new Set<string>())
+  const isStreaming = (runId: string) => streams.value.has(runId)
   let revision = 0
   let latestSync = 0
   let openingEvents: StreamEvent[] | null = null
@@ -114,7 +115,7 @@ export const useChatStore = defineStore('chat', () => {
   // 收件确认后首次查询也可能失败，此时还不知道有没有活动运行。
   function checkLater(id: string) {
     clearTimeout(poll)
-    const detached = activeRunId.value && !streams.has(activeRunId.value)
+    const detached = activeRunId.value && !isStreaming(activeRunId.value)
     // 放弃待处理消息等操作也会使之前的快照过期，不能漏掉刚结束的写入。
     if ((syncFailed.value || detached || (writesDirty.value && !busy.value)) && typeof window !== 'undefined') {
       poll = setTimeout(() => void sync(id), 2000)
@@ -286,7 +287,7 @@ export const useChatStore = defineStore('chat', () => {
         }
         if (event.event === 'run.started' || event.event === 'run.resumed') {
           streamRun = event.data.run.id
-          streams.add(streamRun)
+          streams.value.add(streamRun)
         }
         if (event.event === 'run.finished') finished = true
         if (sessionId.value === sid) {
@@ -295,7 +296,7 @@ export const useChatStore = defineStore('chat', () => {
         } else if (event.event === 'step.started' || event.event === 'step.completed') traces.upsertStep(event.data)
         else if (event.event === 'run.finished') traces.upsertRun(event.data)
 
-        if (event.event === 'input.received') reload = !streams.has(event.data.run_id)
+        if (event.event === 'input.received') reload = !isStreaming(event.data.run_id)
         if (event.event === 'run.started' || event.event === 'input.received') {
           if (item && !accepted) {
             const target = event.event === 'run.started' ? event.data.run.id : event.data.run_id
@@ -320,7 +321,7 @@ export const useChatStore = defineStore('chat', () => {
         toast.error(err instanceof ApiError ? err.message : '连接中断，正在核对运行状态')
       }
     } finally {
-      if (streamRun) streams.delete(streamRun)
+      if (streamRun) streams.value.delete(streamRun)
       if (streamRun && !finished) reload = true
       if (reload && sessionId.value === sid) {
         if (streamRun && streamRun === activeRunId.value) {
@@ -357,7 +358,7 @@ export const useChatStore = defineStore('chat', () => {
       const receipt = await api.getInput(item.sid, item.id)
       if (sessionId.value === item.sid) {
         handle({ event: 'input.received', data: receipt })
-        if (!streams.has(receipt.run_id)) await sync(item.sid)
+        if (!isStreaming(receipt.run_id)) await sync(item.sid)
       }
       release(item, receipt.run_id)
     } catch (error) {
@@ -488,6 +489,7 @@ export const useChatStore = defineStore('chat', () => {
     draft,
     thinking,
     activeRunId,
+    isStreaming,
     permissionMode,
     loading,
     syncFailed,
