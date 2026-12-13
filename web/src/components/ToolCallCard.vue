@@ -1,13 +1,21 @@
 <script setup lang="ts">
-import { ChevronRightIcon, LoaderCircleIcon, WrenchIcon } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import { WrenchIcon } from '@lucide/vue'
+import { computed } from 'vue'
 import JsonBlock from '@/components/JsonBlock.vue'
+import { Spinner } from '@/components/ui/spinner'
+import {
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceDescription,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from '@/components/ui/trace'
 import { parseJson } from '@/lib/format'
 import type { Message, ToolCall } from '@/lib/types'
-import { cn } from '@/lib/utils'
 
 const props = defineProps<{ call: ToolCall; result?: Message; awaiting?: boolean; live?: boolean }>()
-const open = ref(false)
 
 const parsedResult = computed(() => (props.result ? parseJson(props.result.content) : null))
 
@@ -49,7 +57,12 @@ const STATUS_LABELS: Record<string, string> = {
   rejected: '已拒绝',
 }
 
-const statusLabel = computed(() => STATUS_LABELS[status.value] ?? status.value)
+const lineStatus = computed(() => {
+  if (status.value === 'running') return 'running'
+  if (status.value === 'pending') return 'pending'
+  if (['error', 'timeout', 'blocked'].includes(status.value)) return 'error'
+  return undefined
+})
 
 const errorMessage = computed(() => {
   const r = parsedResult.value as Record<string, unknown> | null
@@ -64,28 +77,35 @@ const errorMessage = computed(() => {
 </script>
 
 <template>
-  <div>
-    <button
-      class="inline-flex max-w-full items-center gap-1.5 py-0.5 text-left text-[12px] text-muted-foreground/80 transition-colors hover:text-muted-foreground"
-      @click="open = !open"
+  <TraceCollapsible>
+    <TraceCollapsibleTrigger>
+      <TraceLine :status="lineStatus">
+        <TraceIcon>
+          <Spinner v-if="status === 'running'" />
+          <WrenchIcon v-else />
+        </TraceIcon>
+        <TraceTitle :title="call.name">{{ call.name }}</TraceTitle>
+        <TraceDescription :class="lineStatus === 'error' && 'text-destructive'">
+          {{ STATUS_LABELS[status] }}
+        </TraceDescription>
+      </TraceLine>
+    </TraceCollapsibleTrigger>
+    <p
+      v-if="errorMessage"
+      class="mt-1 pl-6 text-xs wrap-anywhere"
+      :class="lineStatus === 'error' ? 'text-destructive' : 'text-muted-foreground'"
     >
-      <LoaderCircleIcon v-if="status === 'running'" class="size-3 shrink-0 animate-spin" />
-      <WrenchIcon v-else class="size-3 shrink-0" />
-      <span class="font-mono">{{ call.name }}</span>
-      <span>·</span>
-      <span>{{ statusLabel }}</span>
-      <ChevronRightIcon :class="cn('size-3 shrink-0 transition-transform', open && 'rotate-90')" />
-      <span v-if="errorMessage" class="min-w-0 truncate">{{ errorMessage }}</span>
-    </button>
-    <div v-if="open" class="mt-1.5 space-y-2 pl-4">
-      <div>
-        <div class="mb-1 text-[11px] font-medium text-muted-foreground">参数</div>
+      {{ errorMessage }}
+    </p>
+    <TraceCollapsibleContent class="space-y-3 text-foreground">
+      <div class="space-y-1.5">
+        <h4 class="text-xs font-medium text-muted-foreground">参数</h4>
         <JsonBlock :value="call.arguments" />
       </div>
-      <div v-if="result">
-        <div class="mb-1 text-[11px] font-medium text-muted-foreground">结果</div>
+      <div v-if="result" class="space-y-1.5">
+        <h4 class="text-xs font-medium text-muted-foreground">结果</h4>
         <JsonBlock :value="result.content" />
       </div>
-    </div>
-  </div>
+    </TraceCollapsibleContent>
+  </TraceCollapsible>
 </template>

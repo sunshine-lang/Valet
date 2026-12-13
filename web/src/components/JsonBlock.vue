@@ -1,32 +1,47 @@
 <script setup lang="ts">
 import { CheckIcon, CopyIcon } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
+import { toast } from 'vue-sonner'
+import { Button } from '@/components/ui/button'
 import { prettyJson } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 const props = defineProps<{ value: unknown; class?: string }>()
 const text = computed(() => prettyJson(props.value))
 const copied = ref(false)
+let copyTimer: ReturnType<typeof setTimeout> | undefined
+
+onBeforeUnmount(() => clearTimeout(copyTimer))
 
 async function copy() {
-  await navigator.clipboard.writeText(text.value)
-  copied.value = true
-  setTimeout(() => (copied.value = false), 1200)
+  try {
+    await navigator.clipboard.writeText(text.value)
+    copied.value = true
+    clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => (copied.value = false), 1500)
+  } catch {
+    toast.error('复制失败，请检查浏览器剪贴板权限')
+  }
 }
 </script>
 
 <template>
-  <div class="group relative">
+  <div class="relative min-w-0">
     <pre
-      :class="cn('max-h-80 overflow-auto rounded-lg bg-muted/60 p-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-all text-foreground/90', props.class)"
+      tabindex="0"
+      :class="cn('max-h-80 overflow-auto rounded-lg bg-muted p-3 pr-12 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere focus-visible:ring-2 focus-visible:ring-ring', props.class)"
     >{{ text }}</pre>
-    <button
-      class="absolute top-2 right-2 hidden rounded-md bg-background/80 p-1 text-muted-foreground ring-1 ring-border hover:text-foreground group-hover:block"
-      title="复制"
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      class="absolute top-1.5 right-1.5 text-muted-foreground"
+      :title="copied ? '已复制' : '复制'"
+      :aria-label="copied ? '已复制' : '复制'"
       @click="copy"
     >
-      <CheckIcon v-if="copied" class="size-3.5" />
-      <CopyIcon v-else class="size-3.5" />
-    </button>
+      <CheckIcon v-if="copied" />
+      <CopyIcon v-else />
+    </Button>
   </div>
 </template>
