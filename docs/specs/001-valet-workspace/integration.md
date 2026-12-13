@@ -1,0 +1,20 @@
+# 001 · 第一阶段主分支合并记录
+
+[交付流程](../README.md#按节点提交合并和回退) · [任务清单](tasks.md) · [功能验收](acceptance.md)
+
+2026-12-13，`codex/shadcn-vue-ui` 的 9 个已有提交按依赖拆成 6 次合并。合并前的 `main` 为 `883a155`。表中标签指向合并后的版本，回退该节点时以第一父提交为基准。
+
+| 节点 | 开发提交 | 主线合并提交 | 合并后标签 | 验证结果 |
+| --- | --- | --- | --- | --- |
+| 导航和管理页基础 | `7f95f92` | [`90e653b`](https://github.com/sunshine-lang/Valet/commit/90e653b33c4fd7557a2a6dd69f6d1d8e780eaf3c) | `sdd/001/base-navigation` | 前端 27 项，后端 328 项 |
+| 聊天、审批和追踪基础 | `5176880` | [`82624e9`](https://github.com/sunshine-lang/Valet/commit/82624e91e5f79e0602ab79bf41981083e4021214) | `sdd/001/base-chat` | 前端 29 项 |
+| T01–T02 布局、首页与导航 | `8e78a32`、`7ed75d9` | [`319b7f1`](https://github.com/sunshine-lang/Valet/commit/319b7f1e6f94215bae54997fc4a24db14718eaf7) | `sdd/001/t01-t02` | 前端 37 项 |
+| T03–T04 设置、外观与快捷键 | `a59211c`、`e4e6ab8` | [`1fa6549`](https://github.com/sunshine-lang/Valet/commit/1fa6549d5be3e5784fd31b5c104d5b1d67e06e05) | `sdd/001/t03-t04` | 前端 46 项 |
+| T05 后端连接与凭证 | `b91f28b` | [`1ca0a95`](https://github.com/sunshine-lang/Valet/commit/1ca0a9503647d569dae21f0c3880500d9a66b603) | `sdd/001/t05-api` | 前端 46 项，后端 347 项 |
+| T05 前端配置、会话权限与验收资料 | `8655448`、`e0453ba` | [`acc9754`](https://github.com/sunshine-lang/Valet/commit/acc975409e45563ccf8f23526dc7a5ed5574c6ce) | `sdd/001/t05-web` | 前端 62 项，后端 347 项 |
+
+每个节点都通过了前端生产构建及 Git 差异检查。运行后端测试的节点也通过了 Ruff。测试使用待合并文件的独立副本，后端禁用真实环境配置。此处的测试数量包含主线原有的审批、写入回执与失败恢复用例。浏览器实测和产品评审状态见功能验收记录。
+
+合并时保留了主线按步骤审批、写入结果核对、仅补答和重新执行前确认。T01–T02 与 T03–T04 分别沿用原先的联合实现和验收边界。T05 的前端依赖后端，撤销时先退前端。
+
+在临时 Git 索引里，从 `acc9754` 开始逆序应用每个合并相对第一父提交的反向差异。每一步均与对应父提交的文件树一致，最终还原到 `883a155` 的文件树 `a4e31c188347babd5a0f0a91f4bb03190cd928c7`。演练未改动主分支或运行数据。
