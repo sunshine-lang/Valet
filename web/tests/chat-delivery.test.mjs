@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { computed, effectScope, nextTick, ref } from 'vue'
-import ts from 'typescript'
+import { effectScope, nextTick, ref } from 'vue'
+import { groupMessages } from '../src/lib/chatTurns.ts'
 import { useDraftPreviews } from '../src/composables/useDraftPreviews.ts'
 import { store, withFetch } from './chat-harness.mjs'
 
@@ -175,14 +174,11 @@ test('重启后待处理输入不会自行执行，继续或放弃只影响所�
 })
 
 test('一个运行中包含多条用户要求，只显示一个运行组', async () => {
-  const view = await readFile(new URL('../src/views/ChatView.vue', import.meta.url), 'utf8')
-  const fragment = view.slice(view.indexOf('const groups = computed<RunGroup[]>'), view.indexOf('const latestRunId ='))
-  const code = ts.transpileModule(fragment, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
   const chat = {
     messages: [user, { ...user, id: 'u2' }, { id: 'answer', role: 'assistant', run_id: run.id }],
     runsById: { r: run },
   }
-  const groups = new Function('computed','chat',code + '\nreturn groups;')(computed,chat).value
+  const groups = groupMessages(chat.messages, chat.runsById)
   assert.equal(groups.length, 1)
   assert.deepEqual(groups[0].users.map(r => r.id), ['u', 'u2'])
   assert.equal(groups[0].assistant.length, 1)
@@ -694,4 +690,22 @@ test('历史消息已确认收件而会话权限字段仍旧时，不能放宽�
   assert.equal(chat.outgoing.length, 0)
   assert.equal(chat.permissionMode, 'ask')
   assert.equal(chat.permissionLimit, 'ask')
+})
+
+test('轮次交错时补充、迟到的回复与工具结果不会进入另一轮，兼容无编号历史', () => {
+  const other = { ...run, id: 'other' }
+  const groups = groupMessages([
+    user,
+    { ...user, id: 'u2', run_id: other.id },
+    { ...user, id: 'follow-up' },
+    { id: 'tool', role: 'tool', run_id: 'r' },
+    { id: 'reply', role: 'assistant', run_id: 'r' },
+    { id: 'legacy', role: 'user' },
+    { id: 'legacy-reply', role: 'assistant' },
+    { id: 'answer', role: 'assistant', run_id: other.id },
+  ], { r: run, other })
+  assert.deepEqual(groups.map(g => [g.users.map(m => m.id), g.lastAssistant.id]), [
+    [['u', 'follow-up'], 'reply'], [['u2'], 'answer'], [['legacy'], 'legacy-reply'],
+  ])
+  assert.equal(groups[0].assistant.length, 1)
 })

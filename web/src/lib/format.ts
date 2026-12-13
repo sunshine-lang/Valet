@@ -39,6 +39,13 @@ export function formatCost(cny: number | null | undefined): string {
   return `¥${cny.toFixed(2)}`
 }
 
+// 历史汇总把没有价格的调用当作 0 加总。没有可靠估算时不能展示为免费。
+export function formatRunCost(cny: number | null | undefined, steps?: { type: string; cost_cny: number | null }[]) {
+  if (!cny || cny < 0 || !Number.isFinite(cny) ||
+      steps?.some(step => step.type === 'llm_call' && step.cost_cny == null)) return '费用未知'
+  return formatCost(cny)
+}
+
 export function formatTime(iso: string | null | undefined): string {
   if (!iso) return '—'
   const d = new Date(iso)

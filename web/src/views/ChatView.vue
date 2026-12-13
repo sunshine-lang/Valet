@@ -32,10 +32,11 @@ import { Spinner } from '@/components/ui/spinner'
 import UserMessage from '@/components/UserMessage.vue'
 import { useOpenSettings } from '@/composables/useSettings'
 import { api, ApiError } from '@/lib/api'
+import { groupMessages, type RunGroup } from '@/lib/chatTurns'
 import { canSuggest } from '@/lib/composerState'
 import { formatCost, formatTokens, STOP_REASON_LABELS } from '@/lib/format'
 import { effortLabel } from '@/lib/modelConfig'
-import type { AgentConfig, Attachment, Message as ChatMessage, Run, ToolInfo, WriteReceipt } from '@/lib/types'
+import type { AgentConfig, Attachment, Message as ChatMessage, ToolInfo, WriteReceipt } from '@/lib/types'
 import { useAgentConfigStore } from '@/stores/agentConfig'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
@@ -175,14 +176,6 @@ async function patchConfig(partial: Partial<AgentConfig>) {
   }
 }
 
-interface RunGroup {
-  key: string
-  run: Run | undefined
-  users: ChatMessage[]
-  assistant: ChatMessage[]
-  lastAssistant?: ChatMessage
-}
-
 const toolResults = computed(() => {
   const results = new Map<string, ChatMessage>()
   const owners = new Map<string, string>()
@@ -200,24 +193,7 @@ const toolResults = computed(() => {
   return results
 })
 
-const groups = computed<RunGroup[]>(() => {
-  const out: RunGroup[] = []
-  for (const m of chat.messages) {
-    if (m.role === 'user') {
-      const last = out.at(-1)
-      if (last && m.run_id && last.users[0]?.run_id === m.run_id) last.users.push(m)
-      else out.push({ key: m.id, run: m.run_id ? chat.runsById[m.run_id] : undefined, users: [m], assistant: [] })
-    } else if (m.role === 'assistant') {
-      const group = out.at(-1)
-      if (group) {
-        group.assistant.push(m)
-        group.lastAssistant = m
-      }
-    }
-  }
-  return out
-})
-
+const groups = computed(() => groupMessages(chat.messages, chat.runsById))
 const latestRunId = computed(() => chat.runs.at(-1)?.id ?? null)
 
 const writeLabels: Record<WriteReceipt['state'], string> = {
