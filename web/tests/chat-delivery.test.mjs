@@ -237,9 +237,14 @@ test('首次建会话失败重试仍用原会话编号，收件状态未知时�
     },
     async getInput(sid, id) {
       if (++checks === 1) throw new TypeError('offline')
-      return receipt(id)
+      return receipt(id, 'pending', { session_id: sid })
     },
-    async getSession() { return detail({ runs: [run], pending_inputs: [receipt(submissions[0])] }) },
+    async getSession(sid) {
+      return detail({
+        session: { id: sid }, runs: [{ ...run, session_id: sid }],
+        pending_inputs: [receipt(submissions[0], 'pending', { session_id: sid })],
+      })
+    },
   })
   await chat.send('保留原稿')
   const item = chat.outgoing[0]

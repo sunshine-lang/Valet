@@ -7,10 +7,11 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import ContextMeter from '@/components/ContextMeter.vue'
+import DraftPreview from '@/components/DraftPreview.vue'
 import FileName from '@/components/FileName.vue'
 import ModelPicker from '@/components/ModelPicker.vue'
 import {
-  Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentMedia, AttachmentTitle,
+  Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentMedia, AttachmentTitle, AttachmentTrigger,
 } from '@/components/ui/attachment'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -25,8 +26,8 @@ import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/compon
 import { useDraftPreviews } from '@/composables/useDraftPreviews'
 import type { Effort } from '@/lib/modelConfig'
 import type { ProviderInfo } from '@/lib/types'
-import { composerState, type CatalogSkill, type DraftFile } from '@/lib/composerState'
-import { composerShortcut, composing, keys } from '@/lib/shortcuts'
+import { composerState, draftIssue, fileIssue, maxSkills, skillCommand, type CatalogSkill, type DraftFile } from '@/lib/composerState'
+import { composerShortcut, composing } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 
 const props = withDefaults(
@@ -73,13 +74,23 @@ const emit = defineEmits<{
   'update:permission': [mode: 'ask' | 'assist' | 'full']
 }>()
 
-const MAX_FILES = 4
-const MAX_BYTES = 8 * 1024 * 1024
-
 const router = useRouter()
 const pending = defineModel<DraftFile[]>('files', { required: true })
 const selectedSkills = defineModel<CatalogSkill[]>('selectedSkills', { required: true })
 const previews = useDraftPreviews(pending)
+const previewKey = ref<string>()
+const preview = computed(() => pending.value.find(item => item.key === previewKey.value))
+let previewButton: HTMLElement | null = null
+
+function showPreview(event: MouseEvent, key: string) {
+  previewButton = event.currentTarget as HTMLElement
+  previewKey.value = key
+}
+
+function closePreview() {
+  previewKey.value = undefined
+  nextTick(() => previewButton?.focus({ preventScroll: true }))
+}
 const fileInput = ref<HTMLInputElement>()
 const dragging = ref(false)
 const attachOpen = ref(false)
@@ -91,7 +102,8 @@ const text = defineModel<string>({ default: '' })
 const slashIndex = ref(0)
 const slashOpen = ref(false)
 const draftState = computed(() => composerState(text.value, pending.value.length, selectedSkills.value.length))
-const canSend = computed(() => !props.disabled && !props.configPending && draftState.value.canSend)
+const issue = computed(() => draftIssue(text.value, pending.value, selectedSkills.value, props.skills, props.allowImages))
+const canSend = computed(() => !props.disabled && !props.configPending && draftState.value.canSend && !issue.value)
 
 const permissions = [
   {
@@ -132,7 +144,8 @@ const contextParts = computed(() => {
   ]
 })
 
-const slashQuery = computed(() => text.value.startsWith(keys.skills) && !/\s/.test(text.value) ? text.value.slice(1) : null)
+const command = computed(() => skillCommand(text.value))
+const slashQuery = computed(() => command.value?.query ?? null)
 const slashMatches = computed(() => matchSkills(slashQuery.value ?? ''))
 const attachSkills = computed(() => matchSkills(skillQuery.value))
 
@@ -153,9 +166,15 @@ function removeSkill(name: string) {
 }
 
 function chooseSkill(skill: CatalogSkill, fromSlash = false) {
+  if (props.disabled || (fromSlash && !command.value)) return
+  if (!hasSkill(skill.name) && selectedSkills.value.length >= maxSkills) {
+    toast.error('一次最多选择 8 个技能')
+    return
+  }
   if (!hasSkill(skill.name)) selectedSkills.value = [...selectedSkills.value, skill]
   if (fromSlash) {
-    text.value = ''
+    text.value = command.value!.before
+    slashOpen.value = false
     nextTick(focus)
     return
   }
@@ -189,16 +208,10 @@ function addFiles(list: File[]) {
   if (props.disabled) return
   const next = [...pending.value]
   for (const file of list) {
-    if (next.length >= MAX_FILES) {
-      toast.error(`一次最多 ${MAX_FILES} 个文件`)
-      break
-    }
-    if (file.size > MAX_BYTES) {
-      toast.error(`${file.name} 超过 8 MB`)
-      continue
-    }
-    if (file.type.startsWith('image/') && !props.allowImages) {
-      toast.error('当前模型不支持图片')
+    const reason = fileIssue(file, next.length, props.allowImages)
+    if (reason) {
+      toast.error(reason)
+      if (next.length >= 4) break
       continue
     }
     next.push({ key: crypto.randomUUID(), file })
@@ -232,16 +245,12 @@ function onDrop(event: DragEvent) {
 }
 
 function submit() {
-  if (!canSend.value) return
   if (slashOpen.value) {
     const selected = slashMatches.value[slashIndex.value]
     if (selected) chooseSkill(selected, true)
     return
   }
-  if (!props.allowImages && pending.value.some(item => item.file.type.startsWith('image/'))) {
-    toast.error('当前模型不支持图片，请更换模型或移除图片后再发送')
-    return
-  }
+  if (!canSend.value) return
   attachOpen.value = false
   emit('submit')
 }
@@ -297,7 +306,9 @@ defineExpose({ focus, draftState })
             align="block-start"
             class="max-h-36 flex-wrap gap-1.5 overflow-y-auto px-3 pt-3 pb-0"
           >
-            <Attachment v-for="item in pending" :key="item.key" size="sm" class="max-w-56 flex-nowrap">
+            <Attachment v-for="item in pending" :key="item.key" size="sm" class="min-w-0 max-w-56 flex-nowrap">
+              <AttachmentTrigger type="button" class="rounded-md focus-visible:ring-2 focus-visible:ring-ring"
+                :aria-label="'预览附件 ' + item.file.name" @click="showPreview($event, item.key)" />
               <AttachmentMedia :variant="previews.has(item.key) ? 'image' : 'icon'">
                 <img v-if="previews.has(item.key)" :src="previews.get(item.key)" :alt="item.file.name" />
                 <PaperclipIcon v-else />
@@ -354,7 +365,7 @@ defineExpose({ focus, draftState })
                   class="rounded-full text-foreground"
                   aria-label="添加附件或技能"
                   title="添加附件或技能"
-                  :disabled="disabled || busy"
+                  :disabled="disabled"
                 >
                   <PlusIcon class="size-5" />
                 </InputGroupButton>
@@ -364,7 +375,7 @@ defineExpose({ focus, draftState })
                 align="start"
                 :collision-padding="12"
                 aria-label="添加附件或技能"
-                class="max-h-(--reka-popover-content-available-height) w-80 gap-1 overflow-y-auto p-1"
+                class="max-h-(--reka-popover-content-available-height) w-80 max-w-[calc(100vw-24px)] gap-1 overflow-y-auto p-1"
                 @close-auto-focus="closeAttachmentPicker"
               >
                 <Button variant="ghost" type="button" class="justify-start" @click="pickFiles">
@@ -476,6 +487,7 @@ defineExpose({ focus, draftState })
             </InputGroupButton>
           </InputGroupAddon>
         </InputGroup>
+        <p v-if="issue" role="alert" class="mt-1 px-2 text-xs wrap-anywhere text-destructive">{{ issue }}</p>
         <input ref="fileInput" type="file" multiple hidden @change="onPick" />
       </form>
     </PopoverAnchor>
@@ -512,6 +524,7 @@ defineExpose({ focus, draftState })
       </div>
     </PopoverContent>
   </Popover>
+  <DraftPreview v-if="preview" :file="preview.file" :image="previews.get(preview.key)" @close="closePreview" />
 </template>
 
 <style scoped>
