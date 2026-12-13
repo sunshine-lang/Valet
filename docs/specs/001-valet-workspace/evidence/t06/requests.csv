@@ -1,0 +1,7 @@
+sample,method,path,session_id,message_id,attachments,skills
+switch-retry,POST,/api/sessions,194f5ffc-8348-44b1-99fc-0c66e67026be,,0,0
+switch-retry,POST,/api/sessions,194f5ffc-8348-44b1-99fc-0c66e67026be,,0,0
+switch-retry,POST,/api/sessions/{id}/messages,194f5ffc-8348-44b1-99fc-0c66e67026be,9823590f-c950-4f56-8b46-b4aad5ea59c1,1,1
+recording,POST,/api/sessions,9c02544a-bb10-4f98-a504-93488bc665e4,,0,0
+recording,POST,/api/sessions,9c02544a-bb10-4f98-a504-93488bc665e4,,0,0
+recording,POST,/api/sessions/{id}/messages,9c02544a-bb10-4f98-a504-93488bc665e4,dee35333-4e9e-43a7-a407-b6d7da00e7e7,1,1
