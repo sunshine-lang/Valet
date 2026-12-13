@@ -13,6 +13,7 @@ interface Outgoing {
   target: string | null
   text: string
   files: (File | Attachment)[]
+  encoded?: Parameters<typeof api.sendMessage>[2]
   skills: string[]
   permission: 'ask' | 'assist' | 'full'
   state: 'waiting' | 'sending' | 'checking' | 'failed' | 'unknown'
@@ -21,6 +22,14 @@ interface Outgoing {
 
 type StartStream = (receive: (event: StreamEvent) => void) => Promise<void>
 type Permission = Outgoing['permission']
+
+function verifyReceipt(item: Outgoing, receipt: InputReceipt) {
+  if (!receipt.accepted || !receipt.run_id || receipt.client_message_id !== item.id ||
+      receipt.session_id !== item.sid || !['pending', 'submitted', 'discarded'].includes(receipt.state) ||
+      (receipt.user_message?.client_message_id && receipt.user_message.client_message_id !== item.id)) {
+    throw new Error('收到的回执与当前消息不符')
+  }
+}
 
 function stricter(a: Permission, b: Permission): Permission {
   if (a === 'ask' || b === 'ask') return 'ask'
@@ -356,6 +365,7 @@ export const useChatStore = defineStore('chat', () => {
 
   function release(item: Outgoing, target: string | null, applyPermission = true) {
     if (!outbox.value.some(d => d.id === item.id)) return
+    item.encoded = undefined
     if (applyPermission && sessionId.value === item.sid) {
       // 收件立即放行下一条，但权限和运行事件一起排在历史快照之后。
       const permission = item.permission
@@ -375,9 +385,12 @@ export const useChatStore = defineStore('chat', () => {
     let reload = false
     try {
       await start((event) => {
-        if (item && event.event === 'input.received' &&
-            (event.data.client_message_id !== item.id || event.data.session_id !== sid)) {
-          throw new Error('收到的回执与当前消息不符')
+        if (item && event.event === 'input.received') verifyReceipt(item, event.data)
+        if (item && event.event === 'run.started') {
+          const { run, user_message } = event.data
+          if (run.session_id !== sid || (user_message.client_message_id && user_message.client_message_id !== item.id)) {
+            throw new Error('收到的运行与当前消息不符')
+          }
         }
         if (event.event === 'run.started' || event.event === 'run.resumed') {
           streamRun = event.data.run.id
@@ -402,7 +415,7 @@ export const useChatStore = defineStore('chat', () => {
     } catch (err) {
       if (item && !accepted) {
         if (!outbox.value.some(d => d.id === item.id)) return
-        if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408) {
           item.state = 'failed'
           item.error = err.message
         } else {
@@ -447,8 +460,10 @@ export const useChatStore = defineStore('chat', () => {
     item.state = 'checking'
     try {
       const receipt = await api.getInput(item.sid, item.id)
+      if (!outbox.value.includes(item)) return
+      verifyReceipt(item, receipt)
       if (sessionId.value === item.sid) {
-        handle({ event: 'input.received', data: receipt })
+        afterHistory(() => handle({ event: 'input.received', data: receipt }))
         if (!isStreaming(receipt.run_id)) await sync(item.sid)
       }
       release(item, receipt.run_id)
@@ -470,9 +485,11 @@ export const useChatStore = defineStore('chat', () => {
         creating.value.delete(sid)
         void sessionsStore.refresh(created)
       }
-      const files = await Promise.all(item.files.map(f => fileToAttachment(f, sid)))
+      // 首次编码后固定请求内容，重试不能重新读取可能已变化的历史附件。
+      const files = item.encoded ?? await Promise.all(item.files.map(f => fileToAttachment(f, sid)))
       // 切走后仍可发往原会话，已删除或已核实收件的条目不能再发。
       if (!outbox.value.includes(item)) return
+      item.encoded = files
       await consume(sid, emit => api.sendMessage(
         sid, item.text, files, item.skills, item.permission, emit, item.id, item.target,
       ), item)
@@ -499,7 +516,7 @@ export const useChatStore = defineStore('chat', () => {
     }
     const sid = sessionId.value
     outbox.value.push({
-      id: crypto.randomUUID(), sid, text, files, skills,
+      id: crypto.randomUUID(), sid, text, files: [...files], skills: [...skills],
       permission, target: activeRunId.value, state: 'waiting',
     })
     return sendNext(sid)
