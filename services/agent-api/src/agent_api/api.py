@@ -10,7 +10,6 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
-from openai import APIConnectionError, APIStatusError
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
@@ -26,13 +25,15 @@ from agent_api.agent.runs import (
     RunNotFound,
     load_agent_settings,
 )
-from agent_api.agent.settings import AgentSettings, default_system_prompt, normalize_api_base
+from agent_api.agent.settings import AgentSettings, ThinkingEffort, default_system_prompt
 from agent_api.agent.writes import list_write_receipts
 from agent_api.config import get_settings
 from agent_api.db import Database
 from agent_api.llm import MODEL_CATALOG
+from agent_api.llm.openai_compat import model_client, model_error
 from agent_api.llm.providers import (
     MODEL_SETUP_MESSAGE,
+    effective_api_base,
     known_provider,
     provider_payload,
     reasoning_params,
@@ -638,6 +639,9 @@ async def get_agent_config(db: DbSession, request: Request, registry: Registry) 
     }
 
 
+INVALID_API_BASE = "请填写完整的 HTTP 或 HTTPS 接口地址，不要包含账号、密码、查询参数或片段"
+
+
 @router.put("/agent-config")
 async def update_agent_config(
     body: AgentSettings, db: DbSession, registry: Registry, request: Request
@@ -650,23 +654,32 @@ async def update_agent_config(
     unknown = set(body.enabled_tools) - set(registry.names())
     if unknown:
         raise HTTPException(422, f"未知工具：{', '.join(sorted(unknown))}")
+    env = request.app.state.settings
+    base = effective_api_base(body.provider, body.api_base, env)
     row = await db.get(AgentConfig, 1)
     stored = AgentSettings.model_validate(row.data) if row else None
-    if not body.api_key and stored is not None and stored.provider == body.provider:
-        env = request.app.state.settings
-        _, previous_base = resolve_credentials(
-            provider=stored.provider, api_base=stored.api_base, api_key="", settings=env
-        )
-        _, next_base = resolve_credentials(
-            provider=body.provider, api_base=body.api_base, api_key="", settings=env
-        )
-        if previous_base == next_base:
-            body.api_key = stored.api_key
+    # 兼容旧版尚未填写地址的自定义连接，仍可单独保存通用与工具设置。
+    if not base and (
+        not stored or body.provider != stored.provider or body.api_base
+        or stored.api_base or body.api_key
+    ):
+        raise HTTPException(422, INVALID_API_BASE)
+    if not body.api_key and stored:
+        body.api_key = stored.key_for(body.provider, base, env) if base else stored.api_key
+    if body.api_key:
+        # 即使填写时留空地址，也将已保存的密钥固定到当时的目标。
+        body.api_base = base
     if row is None:
         row = AgentConfig(id=1, data={})
         db.add(row)
     data = body.model_dump()
-    # PUT 保存的是当前版本的完整工具列表，空列表也代表用户的选择。
+    # GET 只显示本次已注册的工具。切换 MCP 服务期间，保存其他配置不应抹去旧开关。
+    # 只保留库中已有的选择，新增的未知工具仍由上方校验拒绝。
+    if stored:
+        data["enabled_tools"].extend(
+            name for name in stored.enabled_tools
+            if name.startswith("mcp__") and not registry.get(name)
+        )
     data.update(
         file_tools_seeded=True,
         read_skill_seeded=True,
@@ -679,15 +692,18 @@ async def update_agent_config(
     row.updated_at = utcnow()
     await db.commit()
     saved = AgentSettings.model_validate(data)
+    saved.enabled_tools = body.enabled_tools
     return {"config": saved.public_dict(), "updated_at": iso_utc(row.updated_at)}
 
 
 class ModelTestRequest(BaseModel):
     provider: str = "dashscope"
-    api_base: str = ""
-    api_key: str = ""
+    api_base: str = Field("", max_length=500)
+    api_key: str = Field("", max_length=500, repr=False)
     model: str = Field(..., min_length=1, max_length=128)
     thinking: bool = False
+    thinking_effort: ThinkingEffort | None = None
+    custom_protocol: bool = False
 
 
 @router.post("/model-config/test")
@@ -696,48 +712,38 @@ async def test_model_connection(
 ) -> dict[str, Any]:
     if not known_provider(body.provider):
         raise HTTPException(422, "未知的模型供应商")
+    model = body.model.strip()
+    if not model:
+        raise HTTPException(422, "请填写模型 ID")
+    env = request.app.state.settings
+    base = effective_api_base(body.provider, body.api_base, env)
+    if not base:
+        raise HTTPException(422, INVALID_API_BASE)
     key = body.api_key.strip()
     if not key:
         row = await db.get(AgentConfig, 1)
         if row is not None:
             stored = AgentSettings.model_validate(row.data)
-            _, stored_base = resolve_credentials(
-                provider=stored.provider, api_base=stored.api_base, api_key="",
-                settings=request.app.state.settings,
-            )
-            _, requested_base = resolve_credentials(
-                provider=body.provider, api_base=normalize_api_base(body.api_base), api_key="",
-                settings=request.app.state.settings,
-            )
-            if stored.provider == body.provider and stored_base == requested_base:
-                key = stored.api_key
-    base = normalize_api_base(body.api_base)
+            key = stored.key_for(body.provider, base, env)
     key, base = resolve_credentials(
-        provider=body.provider, api_base=base, api_key=key, settings=request.app.state.settings
+        provider=body.provider, api_base=base, api_key=key, settings=env
     )
     if not key:
-        raise HTTPException(400, MODEL_SETUP_MESSAGE)
-    if not base:
-        raise HTTPException(400, "请填写接口地址")
-    effort = "high" if body.thinking else "off"
-    extra = reasoning_params(body.model.strip(), effort, body.provider, base)
+        raise HTTPException(400, "请填写当前供应商和接口地址对应的 API Key")
+    effort = body.thinking_effort or ("high" if body.thinking else "off")
+    extra = {} if body.custom_protocol else reasoning_params(model, effort, body.provider, base)
     try:
-        from openai import AsyncOpenAI
-
-        client = AsyncOpenAI(api_key=key, base_url=base, timeout=20)
-        await client.chat.completions.create(
-            model=body.model.strip(),
-            messages=[{"role": "user", "content": "ping"}],
-            max_tokens=1,
-            **({"extra_body": extra} if extra else {}),
-        )
-    except APIStatusError as error:
-        message = error.message if hasattr(error, "message") else str(error)
-        raise HTTPException(400, f"连接失败：{message[:180]}") from error
-    except APIConnectionError as error:
-        raise HTTPException(400, "连接失败：无法访问接口地址") from error
-    except Exception as error:  # noqa: BLE001
-        raise HTTPException(400, f"连接失败：{error.__class__.__name__}") from error
+        async with model_client(api_key=key, base_url=base, timeout=20, max_retries=0) as client:
+            result = await client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": "ping"}],
+                max_tokens=1,
+                **({"extra_body": extra} if extra else {}),
+            )
+    except Exception as error:
+        raise HTTPException(400, model_error(error)) from None
+    if not getattr(result, "choices", None):
+        raise HTTPException(400, "模型服务未返回有效的对话结果，请检查接口地址和协议")
     return {"ok": True}
 
 

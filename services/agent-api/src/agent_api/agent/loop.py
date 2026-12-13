@@ -43,7 +43,7 @@ from agent_api.llm import (
     ToolCall,
     estimate_cost,
 )
-from agent_api.llm.providers import require_credentials, resolve_credentials
+from agent_api.llm.providers import effective_api_base, require_credentials
 from agent_api.models import AgentConfig, ChatSession, InputReceipt, Message, Run, Step
 from agent_api.permissions import FILE_WRITE
 from agent_api.skills import Skill, load_catalog, resolve_catalog
@@ -246,16 +246,8 @@ class AgentRunner:
             stored = await db.get(AgentConfig, 1)
             if stored is not None:
                 current = AgentSettings.model_validate(stored.data)
-                _, current_base = resolve_credentials(
-                    provider=current.provider, api_base=current.api_base, api_key="",
-                    settings=self.environment,
-                )
-                _, run_base = resolve_credentials(
-                    provider=settings.provider, api_base=settings.api_base, api_key="",
-                    settings=self.environment,
-                )
-                if current.provider == settings.provider and current_base == run_base:
-                    settings.api_key = current.api_key
+                base = effective_api_base(settings.provider, settings.api_base, self.environment)
+                settings.api_key = current.key_for(settings.provider, base, self.environment)
             recorder = TraceRecorder(db, run, emit, self.exporter)
             last_seq = await db.scalar(select(func.max(Step.seq)).where(Step.run_id == run_id))
             recorder.init_seq(last_seq or 0)

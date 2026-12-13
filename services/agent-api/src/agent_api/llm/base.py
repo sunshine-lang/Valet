@@ -19,7 +19,7 @@ class LLMRequest:
     messages: list[dict[str, Any]]
     tools: list[dict[str, Any]]
     temperature: float
-    api_key: str | None = None
+    api_key: str | None = field(default=None, repr=False)
     base_url: str | None = None
     provider: str = "dashscope"
     max_tokens: int | None = None
