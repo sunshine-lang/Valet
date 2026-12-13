@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import call, finished_run, new_session, run_steps, send, text
+from conftest import call, finished_run, new_session, parse_sse, run_steps, send, text
 
 from agent_api.tools.files import ReplaceInFile, WriteFile
 from agent_api.tracing.recorder import TraceRecorder
@@ -277,3 +277,42 @@ async def test_authorized_outside_write_never_causes_extra_reads(
     assert (await receipts(client, sid))[0]["state"] == "uncertain"
     assert reads == ["r"]
     assert outside.read_text() == "新稿"
+
+
+@pytest.mark.parametrize("choice", ["once", "session", "reject", "changed", "unread"])
+async def test_approval_resumes_only_the_read_version(
+    client, fake_llm, tmp_path, monkeypatch, choice
+):
+    path = tmp_path / "review.md"
+    path.write_text("旧稿")
+    writes = count_executions(monkeypatch, WriteFile)
+    sid = await new_session(client)
+    if choice != "unread":
+        fake_llm.script(call("read_file", {"path": str(path)}, "read"))
+    fake_llm.script(write(str(path), "新稿", "write"), text("结束"))
+
+    async def decide(events, expected, action):
+        card = next(data for event, data in events if event == "confirmation.required")
+        assert card["action"] == expected
+        response = await client.post(
+            f"/api/runs/{card['run_id']}/confirm",
+            json={"tool_call_id": card["tool_call_id"], "step_id": card["step_id"],
+                  "choice": action},
+        )
+        return parse_sse(response.raise_for_status().text)
+
+    initial = await send(client, sid, "先读再改")
+    pending = initial if choice == "unread" else await decide(initial, "read", "once")
+    assert not writes
+    if choice == "changed":
+        path.write_text("其他人更新后的文件")
+    action = choice if choice in {"reject", "session"} else "once"
+    result = await decide(pending, "write", action)
+    assert finished_run(result)["status"] == "completed"
+    if choice in {"once", "session"}:
+        assert writes == [str(path)]
+        assert path.read_text() == "新稿"
+        assert (await receipts(client, sid))[0]["state"] == "uncertain"
+    else:
+        assert not writes
+        assert path.read_text() == ("其他人更新后的文件" if choice == "changed" else "旧稿")
