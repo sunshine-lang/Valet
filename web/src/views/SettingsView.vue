@@ -1,38 +1,65 @@
 <script setup lang="ts">
-import { CheckIcon, LoaderCircleIcon } from '@lucide/vue'
+import { KeyboardIcon, LoaderCircleIcon, PlugIcon, PlugZapIcon, SlidersHorizontalIcon, SunMoonIcon, WrenchIcon, XIcon } from '@lucide/vue'
+import { storeToRefs } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import ManagementPage from '@/components/ManagementPage.vue'
 import ModelConfigDrawer from '@/components/ModelConfigDrawer.vue'
 import SettingRow from '@/components/SettingRow.vue'
+import SettingsAppearance from '@/components/SettingsAppearance.vue'
+import SettingsShortcuts from '@/components/SettingsShortcuts.vue'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import { useTheme } from '@/composables/useTheme'
-import { api, ApiError } from '@/lib/api'
+import { ApiError } from '@/lib/api'
+import { sections, settingsLocation, type SettingsSection } from '@/lib/settings'
+import { composing } from '@/lib/shortcuts'
 import type { AgentConfig } from '@/lib/types'
+import { useAgentConfigStore } from '@/stores/agentConfig'
 import { useSessionsStore } from '@/stores/sessions'
-import RunDetailView from '@/views/RunDetailView.vue'
-import RunsView from '@/views/RunsView.vue'
 import ToolsView from '@/views/ToolsView.vue'
 
-const sections = [
-  { id: 'general', label: '通用' },
-  { id: 'appearance', label: '外观' },
-  { id: 'model', label: '模型' },
-  { id: 'tools', label: '工具' },
-] as const
-
+const props = defineProps<{ section: typeof sections[number] }>()
+const icons = { general: SlidersHorizontalIcon, appearance: SunMoonIcon, model: PlugIcon, tools: WrenchIcon, shortcuts: KeyboardIcon }
 const route = useRoute()
 const router = useRouter()
 const sessions = useSessionsStore()
-const { isDark, toggle } = useTheme()
-const isRuns = computed(() => route.params.section === 'runs' || route.name === 'settings-run')
-const section = computed(() => sections.find((item) => item.id === route.params.section)?.id ?? 'general')
+const settings = useAgentConfigStore()
+const { config, providers, saving } = storeToRefs(settings)
+const compact = computed(() => props.section.id === 'appearance' || props.section.id === 'shortcuts')
+const navigation = ref<HTMLElement>()
+const content = ref<HTMLElement>()
+const trigger = history.state?.settingsTrigger
+const origin = history.state?.settingsOrigin
+
+function select(id: SettingsSection) {
+  if (id !== props.section.id) void router.replace(settingsLocation(route, id))
+}
+
+function close() {
+  // 仅在本应用确实为弹窗新增历史条目时返回。直接打开旧链接不能退到站外。
+  if (origin && origin === history.state?.back) router.back()
+  else void router.replace(settingsLocation(route))
+}
+
+function focusCurrent(event: Event) {
+  event.preventDefault()
+  navigation.value?.querySelector<HTMLElement>('[aria-current="page"]')?.focus()
+}
+
+function restoreFocus(event: Event) {
+  event.preventDefault()
+  const target = trigger && document.querySelector<HTMLElement>(`[data-settings-trigger="${CSS.escape(trigger)}"]`)
+  if (target && !target.closest('[inert], [data-mobile="true"]') && !target.matches(':disabled')) {
+    target.focus({ preventScroll: true })
+    return
+  }
+  const fallback = document.querySelector<HTMLElement>('main [data-sidebar="trigger"], textarea[aria-label="消息"]:enabled')
+    ?? document.querySelector<HTMLElement>('[data-settings-trigger="account"]:not([inert] *)')
+  fallback?.focus({ preventScroll: true })
+}
 
 function generalFields(config: AgentConfig) {
   return {
@@ -45,93 +72,120 @@ function generalFields(config: AgentConfig) {
   }
 }
 
-const config = ref<AgentConfig | null>(null)
-const general = ref<ReturnType<typeof generalFields> | null>(null)
-const modelForm = ref<InstanceType<typeof ModelConfigDrawer> | null>(null)
+const general = ref<ReturnType<typeof generalFields>>()
+const modelSnapshot = ref<AgentConfig>()
+const modelForm = ref<InstanceType<typeof ModelConfigDrawer>>()
 const loadFailed = ref(false)
-const saving = ref(false)
+const loading = ref(false)
+const currentProvider = computed(() => providers.value.find(item => item.id === config.value?.provider))
+const currentModel = computed(() =>
+  currentProvider.value?.models.find(item => item.id === config.value?.model)?.label || config.value?.model,
+)
 
 async function load() {
+  if (loading.value) return
+  loading.value = true
   loadFailed.value = false
   try {
-    const result = await api.getAgentConfig()
-    config.value = result.config
-    general.value = generalFields(result.config)
+    const initial = await settings.load()
+    general.value ??= generalFields(initial)
   } catch {
     loadFailed.value = true
+  } finally {
+    loading.value = false
   }
 }
 
-watch(isRuns, (runs) => {
-  if (!runs && !config.value) load()
+const catalogFailed = ref(false)
+async function loadCatalog() {
+  catalogFailed.value = false
+  try {
+    await settings.loadProviders()
+    catalogFailed.value = !providers.value.length
+  } catch {
+    catalogFailed.value = true
+  }
+}
+
+// 外观和快捷键可离线查看。使用现成的配置摘要，首次访问可编辑页才建立表单草稿。
+if (!providers.value.length && sessions.llmConfigured && props.section.id !== 'model') void loadCatalog()
+if (!config.value && sessions.llmConfigured && compact.value) void load()
+watch(() => props.section.id, id => {
+  content.value?.scrollTo(0, 0)
+  if (!compact.value && !general.value) void load()
+  if (id === 'model' && !providers.value.length) void loadCatalog()
+}, { immediate: true })
+
+// 工具和通用设置保存后，不能用新返回的完整配置覆盖正在编辑的模型。
+watch([() => props.section.id, general], ([id, fields]) => {
+  if (id === 'model' && fields && config.value) modelSnapshot.value ??= config.value
 }, { immediate: true })
 
 async function save(changes: Partial<AgentConfig> & { api_key?: string }) {
-  if (saving.value) return
-  saving.value = true
   try {
-    // PUT 替换完整配置，只将本页编辑的字段合入最新配置。
-    const latest = await api.getAgentConfig()
-    const result = await api.updateAgentConfig({ ...latest.config, ...changes })
-    config.value = result.config
+    const saved = await settings.save(changes)
+    if (!saved) return
     if ('model' in changes) {
+      modelSnapshot.value = saved
       await sessions.checkHealth()
       if (sessions.llmConfigured) toast.success('模型配置已保存，可以开始对话')
       else toast.message('模型选项已保存，请继续填写 API Key')
     } else if ('system_prompt' in changes) {
-      general.value = generalFields(result.config)
+      general.value = generalFields(saved)
       toast.success('通用设置已保存')
     }
   } catch (error) {
     toast.error(error instanceof ApiError ? error.message : '保存失败')
-  } finally {
-    saving.value = false
   }
 }
 </script>
 
 <template>
-  <RunDetailView v-if="isRuns && route.params.id" />
-  <RunsView v-else-if="isRuns" />
-  <ManagementPage v-else title="设置">
-    <template #actions>
-      <Button
-        v-if="section === 'general' || section === 'model'"
-        type="submit"
-        :form="`${section}-settings`"
-        :disabled="saving || !config || (section === 'model' && !modelForm?.canSave)"
-      >
-        <LoaderCircleIcon v-if="saving" class="animate-spin" />
-        <CheckIcon v-else />
-        保存
-      </Button>
-    </template>
-
-    <Tabs :model-value="section" class="min-w-0 gap-6" @update:model-value="(id) => router.push(`/settings/${id}`)">
-      <TabsList class="w-60 max-w-full" aria-label="设置分类">
-        <TabsTrigger v-for="item in sections" :key="item.id" :value="item.id">{{ item.label }}</TabsTrigger>
-      </TabsList>
-
-      <TabsContent value="appearance">
-        <h2 class="mb-6 text-sm font-medium">界面主题</h2>
-        <div class="rounded-xl border">
-          <SettingRow control="dark-mode" label="深色模式" hint="关闭后使用浅色界面。">
-            <div class="flex sm:justify-end">
-              <Switch id="dark-mode" :model-value="isDark" @update:model-value="toggle" />
-            </div>
-          </SettingRow>
+  <Dialog open @update:open="value => { if (!value) close() }">
+    <DialogContent
+      :show-close-button="false" :class="['settings-dialog', { compact }]"
+      @open-auto-focus="focusCurrent" @close-auto-focus="restoreFocus"
+      @escape-key-down="event => { if (composing(event)) event.preventDefault() }"
+    >
+      <aside class="settings-sidebar">
+        <DialogTitle class="settings-label">设置</DialogTitle>
+        <DialogDescription class="sr-only">选择设置分类。按 Esc 关闭设置。</DialogDescription>
+        <nav ref="navigation" aria-label="设置分类">
+          <button
+            v-for="item in sections" :key="item.id" type="button"
+            :aria-current="section.id === item.id ? 'page' : undefined"
+            :data-section="item.id" @click="select(item.id)"
+          >
+            <component :is="icons[item.id]" class="size-4" />{{ item.label }}
+          </button>
+        </nav>
+        <div v-if="config && sessions.llmConfigured && sessions.backendOnline" class="settings-summary">
+          <span>当前使用</span>
+          <strong>{{ currentProvider?.name || config.provider }}</strong>
+          <span>{{ currentModel }}</span>
         </div>
-      </TabsContent>
+      </aside>
 
-      <div v-if="section !== 'appearance' && loadFailed" role="alert" class="flex items-center gap-3">
-        <p class="text-sm text-destructive">设置加载失败</p>
-        <Button variant="outline" @click="load">重试</Button>
-      </div>
-      <p v-else-if="section !== 'appearance' && !config" role="status" class="text-sm text-muted-foreground">加载中…</p>
-      <template v-else-if="config">
-        <TabsContent value="general">
-          <form v-if="general" id="general-settings" @submit.prevent="save(general)">
-            <h2 class="mb-6 text-sm font-medium">运行参数</h2>
+      <section class="settings-page" aria-labelledby="section-title">
+        <header>
+          <h2 id="section-title">{{ section.title }}</h2>
+          <DialogClose as-child>
+            <Button variant="ghost" size="icon-sm" class="text-muted-foreground pointer-coarse:size-11" aria-label="关闭设置">
+              <XIcon />
+            </Button>
+          </DialogClose>
+        </header>
+
+        <div ref="content" class="settings-body @container">
+          <SettingsAppearance v-if="section.id === 'appearance'" />
+          <SettingsShortcuts v-else-if="section.id === 'shortcuts'" />
+          <div v-else-if="loadFailed || (section.id === 'model' && catalogFailed)" role="alert" class="flex items-center gap-3">
+            <p class="text-destructive">{{ loadFailed ? '设置加载失败' : '供应商目录加载失败' }}</p>
+            <Button variant="outline" @click="loadFailed ? load() : loadCatalog()">重试</Button>
+          </div>
+          <p v-else-if="!general || (section.id === 'model' && !providers.length)" role="status" class="text-muted-foreground">加载中…</p>
+          <form v-if="section.id === 'general' && general" id="general-settings" @submit.prevent="save(general)">
+            <h2 class="mb-4 text-sm font-medium">运行参数</h2>
             <fieldset :disabled="saving" class="min-w-0 divide-y rounded-xl border">
               <SettingRow control="temperature" label="采样温度" hint="使用工具时建议设为 0 到 0.3。">
                 <Input id="temperature" v-model.number="general.temperature" type="number" min="0" max="2" step="any" required />
@@ -148,20 +202,217 @@ async function save(changes: Partial<AgentConfig> & { api_key?: string }) {
               <SettingRow control="max-failures" label="连续失败上限" hint="工具连续失败多少次后停止运行。">
                 <Input id="max-failures" v-model.number="general.max_consecutive_failures" type="number" min="1" max="10" required />
               </SettingRow>
-              <div class="space-y-3 p-4 sm:p-6">
+              <div class="space-y-3 p-4">
                 <Label for="system-prompt">系统提示词</Label>
                 <Textarea id="system-prompt" v-model="general.system_prompt" rows="8" maxlength="8000" class="max-h-96 min-h-40 leading-6" />
               </div>
             </fieldset>
           </form>
-        </TabsContent>
-        <TabsContent value="model" class="min-w-0">
-          <ModelConfigDrawer ref="modelForm" :config="config" :saving="saving" @save="save" />
-        </TabsContent>
-        <TabsContent value="tools" class="min-w-0">
-          <ToolsView :enabled="config.enabled_tools" :saving="saving" @change="(tools) => save({ enabled_tools: tools })" />
-        </TabsContent>
-      </template>
-    </Tabs>
-  </ManagementPage>
+          <ModelConfigDrawer
+            v-if="modelSnapshot && providers.length" v-show="section.id === 'model'"
+            ref="modelForm" :config="modelSnapshot" :providers="providers" :saving="saving" @save="save"
+          />
+          <ToolsView
+            v-if="section.id === 'tools' && config && general"
+            :enabled="config.enabled_tools" :saving="saving" @change="tools => save({ enabled_tools: tools })"
+          />
+        </div>
+
+        <footer v-if="section.id === 'general' || section.id === 'model'">
+          <Button
+            v-if="section.id === 'model'" type="button" variant="outline"
+            :disabled="saving || !modelForm?.canSave || modelForm.testing" @click="modelForm?.testConnection()"
+          >
+            <LoaderCircleIcon v-if="modelForm?.testing" class="animate-spin" />
+            <PlugZapIcon v-else />测试连接
+          </Button>
+          <Button
+            type="submit" :form="`${section.id}-settings`"
+            :disabled="saving || !general || (section.id === 'model' && (!modelForm?.canSave || modelForm.testing))"
+          >
+            <LoaderCircleIcon v-if="saving" class="animate-spin" />保存
+          </Button>
+        </footer>
+      </section>
+    </DialogContent>
+  </Dialog>
 </template>
+
+<style>
+[data-slot="dialog-overlay"]:has(+ .settings-dialog) {
+  background: rgb(28 34 48 / 22%);
+  backdrop-filter: blur(2.5px);
+}
+
+.dark [data-slot="dialog-overlay"]:has(+ .settings-dialog) { background: rgb(7 7 8 / 54%); }
+
+.settings-dialog {
+  --inset: 26px;
+  --nav-width: 165px;
+  width: min(760px, 100% - 28px);
+  height: min(602px, 100dvh - 28px);
+  max-width: none;
+  grid-template-columns: var(--nav-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 18px;
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 0 0 1px var(--input), 0 14px 55px #0002;
+  animation-duration: 160ms;
+  /* 分类切换会改变弹窗尺寸，不能在按下和抬起之间移动导航。 */
+  transition-property: none;
+}
+
+.settings-dialog.compact {
+  --nav-width: 155px;
+  width: min(725px, 100% - 28px);
+  height: min(395px, 100dvh - 28px);
+}
+
+.settings-sidebar {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 21px 11px 13px;
+  background: var(--sidebar);
+  box-shadow: inset -1px 0 var(--border);
+}
+
+.settings-label {
+  margin: 0 12px 19px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: -.02em;
+}
+
+.settings-sidebar nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-sidebar button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 39px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  color: var(--sidebar-foreground);
+  cursor: pointer;
+}
+
+.settings-sidebar button:hover { background: var(--workspace-hover); }
+.settings-sidebar button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.settings-sidebar button[aria-current] {
+  color: var(--foreground);
+  background: var(--workspace-selected);
+  font-weight: 500;
+}
+
+.settings-summary {
+  margin: auto 9px 0;
+  padding-top: 14px;
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+  border-top: 1px solid var(--input);
+  overflow-wrap: anywhere;
+}
+
+.settings-summary strong { color: var(--sidebar-foreground); font-weight: 500; font-size: 13px; }
+
+.settings-page {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.settings-page > header, .settings-page > footer {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+}
+
+.settings-page > header {
+  justify-content: space-between;
+  padding: 19px calc(var(--inset) - 8px) 0 var(--inset);
+}
+
+.settings-page > header h2 { font-size: 18px; font-weight: 600; letter-spacing: -.015em; }
+.settings-body {
+  flex: 1;
+  min-height: 0;
+  padding: 16px var(--inset) 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.compact .settings-body { padding-top: 5px; }
+.settings-page > footer {
+  justify-content: flex-end;
+  padding: 13px var(--inset);
+  border-top: 1px solid var(--border);
+}
+
+.settings-page > footer button { font-size: 13px; border-radius: 9px; }
+
+@media (max-width: 760px) {
+  .settings-dialog, .settings-dialog.compact { --inset: 19px; --nav-width: 130px; }
+  .settings-sidebar { padding-inline: 7px; }
+  .settings-sidebar button { padding-inline: 10px; gap: 7px; }
+}
+
+@media (max-width: 610px) {
+  .settings-dialog, .settings-dialog.compact {
+    --inset: 14px;
+    width: calc(100% - 16px);
+    max-height: calc(100dvh - 16px);
+    height: 630px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .settings-dialog.compact { height: auto; }
+  .settings-sidebar { padding: 8px; box-shadow: none; }
+  .settings-sidebar nav { flex-direction: row; }
+  .settings-sidebar .settings-label { position: absolute; clip-path: inset(50%); margin: 0; }
+  .settings-summary, .settings-sidebar svg { display: none; }
+  .settings-sidebar button {
+    flex: 1;
+    justify-content: center;
+    font-size: 13px;
+    white-space: nowrap;
+    padding: 0;
+  }
+  .settings-sidebar button[data-section="model"] { flex: 1.7; }
+  .settings-sidebar button[data-section="shortcuts"] { flex: 1.4; }
+  .settings-page > header { padding-top: 9px; }
+  .settings-page > header h2 { font-size: 16px; }
+  .settings-body { flex: 1 1 auto; padding-block: 10px 15px; }
+  .compact .settings-body { padding-top: 4px; }
+  .settings-page > footer { padding-block: 9px; }
+}
+
+@media (max-width: 370px) {
+  .settings-sidebar button { font-size: 12px; }
+}
+
+@media (pointer: coarse) {
+  .settings-sidebar button, .settings-page > footer button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-dialog, [data-slot="dialog-overlay"]:has(+ .settings-dialog) { animation: none; }
+}
+</style>

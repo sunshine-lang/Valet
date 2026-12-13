@@ -3,7 +3,7 @@ import {
   ArrowUpIcon, BlocksIcon, CheckIcon, ChevronDownIcon, HandIcon, PaperclipIcon, PlusIcon,
   SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, TriangleAlertIcon, UploadIcon, XIcon,
 } from '@lucide/vue'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import ContextMeter from '@/components/ContextMeter.vue'
@@ -14,21 +14,18 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup,
-  DropdownMenuRadioItem, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup,
+  DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import {
   InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupTextarea,
 } from '@/components/ui/input-group'
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { composerState } from '@/lib/composerState'
+import { useDraftPreviews } from '@/composables/useDraftPreviews'
+import { useOpenSettings } from '@/composables/useSettings'
+import { composerState, type CatalogSkill, type DraftFile } from '@/lib/composerState'
+import { composerShortcut, composing, keys } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
-
-interface CatalogSkill {
-  name: string
-  title: string
-  description: string
-}
 
 const props = withDefaults(
   defineProps<{
@@ -76,15 +73,11 @@ const emit = defineEmits<{
 const MAX_FILES = 4
 const MAX_BYTES = 8 * 1024 * 1024
 
-interface PendingFile {
-  key: string
-  file: File
-  preview?: string
-}
-
 const router = useRouter()
-const pending = ref<PendingFile[]>([])
-const selectedSkills = ref<CatalogSkill[]>([])
+const openSettings = useOpenSettings()
+const pending = defineModel<DraftFile[]>('files', { required: true })
+const selectedSkills = defineModel<CatalogSkill[]>('selectedSkills', { required: true })
+const previews = useDraftPreviews(pending)
 const fileInput = ref<HTMLInputElement>()
 const dragging = ref(false)
 const attachOpen = ref(false)
@@ -159,7 +152,7 @@ const modelOptions = computed(() => {
   return options
 })
 
-const slashQuery = computed(() => text.value.match(/^\/(\S*)$/)?.[1] ?? null)
+const slashQuery = computed(() => text.value.startsWith(keys.skills) && !/\s/.test(text.value) ? text.value.slice(1) : null)
 const slashMatches = computed(() => matchSkills(slashQuery.value ?? ''))
 const attachSkills = computed(() => matchSkills(skillQuery.value))
 
@@ -180,7 +173,7 @@ function removeSkill(name: string) {
 }
 
 function chooseSkill(skill: CatalogSkill, fromSlash = false) {
-  if (!hasSkill(skill.name)) selectedSkills.value.push(skill)
+  if (!hasSkill(skill.name)) selectedSkills.value = [...selectedSkills.value, skill]
   if (fromSlash) {
     text.value = ''
     nextTick(focus)
@@ -214,8 +207,9 @@ watch(attachOpen, (open) => {
 
 function addFiles(list: File[]) {
   if (props.disabled) return
+  const next = [...pending.value]
   for (const file of list) {
-    if (pending.value.length >= MAX_FILES) {
+    if (next.length >= MAX_FILES) {
       toast.error(`一次最多 ${MAX_FILES} 个文件`)
       break
     }
@@ -227,17 +221,12 @@ function addFiles(list: File[]) {
       toast.error('当前模型不支持图片')
       continue
     }
-    pending.value.push({
-      key: crypto.randomUUID(),
-      file,
-      preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined,
-    })
+    next.push({ key: crypto.randomUUID(), file })
   }
+  pending.value = next
 }
 
 function removeFile(key: string) {
-  const item = pending.value.find((file) => file.key === key)
-  if (item?.preview) URL.revokeObjectURL(item.preview)
   pending.value = pending.value.filter((file) => file.key !== key)
 }
 
@@ -262,13 +251,6 @@ function onDrop(event: DragEvent) {
   addFiles(files)
 }
 
-function clearFiles() {
-  for (const item of pending.value) if (item.preview) URL.revokeObjectURL(item.preview)
-  pending.value = []
-}
-
-onBeforeUnmount(clearFiles)
-
 function submit() {
   if (!canSend.value) return
   if (slashOpen.value) {
@@ -277,9 +259,13 @@ function submit() {
     return
   }
   const typed = text.value.trim()
+  if (!props.busy && !props.allowImages && pending.value.some(item => item.file.type.startsWith('image/'))) {
+    toast.error('当前模型不支持图片，请更换模型或移除图片后再发送')
+    return
+  }
   const skills = selectedSkills.value.map((skill) => skill.name)
   const files = pending.value.map((item) => item.file)
-  clearFiles()
+  pending.value = []
   selectedSkills.value = []
   attachOpen.value = false
   emit('submit', typed, files, skills)
@@ -292,32 +278,23 @@ watch(slashQuery, (query) => {
 })
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229) return
-  if (slashOpen.value) {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      text.value = ''
-      return
-    }
-    const count = slashMatches.value.length
-    if (count && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
-      event.preventDefault()
-      const step = event.key === 'ArrowDown' ? 1 : -1
-      slashIndex.value = (slashIndex.value + step + count) % count
-      const list = slashList.value
-      const row = list?.children[slashIndex.value] as HTMLElement | undefined
-      if (list && row) {
-        if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop
-        else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight) {
-          list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight
-        }
-      }
-      return
-    }
+  const action = composerShortcut(event, slashOpen.value)
+  if (!action) return
+  event.preventDefault()
+  if (action === 'close') {
+    slashOpen.value = false
+    return
   }
-  if (event.key === 'Enter' && !event.shiftKey) {
-    event.preventDefault()
-    submit()
+  if (action === 'choose' || action === 'send') {
+    if (!event.repeat) submit()
+    return
+  }
+  const count = slashMatches.value.length
+  if (count) {
+    const step = action === 'next' ? 1 : -1
+    slashIndex.value = (slashIndex.value + step + count) % count
+    const row = slashList.value?.children[slashIndex.value]
+    row?.scrollIntoView({ block: 'nearest' })
   }
 }
 
@@ -347,8 +324,8 @@ defineExpose({ focus, draftState })
             class="max-h-36 flex-wrap gap-1.5 overflow-y-auto px-3 pt-3 pb-0"
           >
             <Attachment v-for="item in pending" :key="item.key" size="sm" class="max-w-56 flex-nowrap">
-              <AttachmentMedia :variant="item.preview ? 'image' : 'icon'">
-                <img v-if="item.preview" :src="item.preview" :alt="item.file.name" />
+              <AttachmentMedia :variant="previews.has(item.key) ? 'image' : 'icon'">
+                <img v-if="previews.has(item.key)" :src="previews.get(item.key)" :alt="item.file.name" />
                 <PaperclipIcon v-else />
               </AttachmentMedia>
               <AttachmentContent>
@@ -498,7 +475,8 @@ defineExpose({ focus, draftState })
                 <InputGroupButton
                   size="sm"
                   class="ml-auto h-8 min-w-0 shrink rounded-lg px-1 text-[12.5px] text-foreground @max-[426px]:text-xs"
-                  :disabled="disabled || configPending || !modelOptions.length"
+                  data-settings-trigger="model"
+                  :disabled="disabled || configPending"
                   :aria-label="'选择模型，当前 ' + modelLabel"
                   :title="modelLabel"
                 >
@@ -513,6 +491,10 @@ defineExpose({ focus, draftState })
                     <span class="min-w-0 break-all">{{ item.label }}</span>
                   </DropdownMenuRadioItem>
                 </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem @select="openSettings('model')">
+                  <SettingsIcon />管理供应商
+                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
             <DropdownMenu>
@@ -571,6 +553,7 @@ defineExpose({ focus, draftState })
       :collision-padding="12"
       class="max-h-(--reka-popover-content-available-height) w-(--reka-popover-trigger-width) gap-1 overflow-hidden p-1"
       aria-label="选择技能"
+      @escape-key-down="event => { if (composing(event)) event.preventDefault() }"
       @open-auto-focus.prevent
       @close-auto-focus.prevent
     >

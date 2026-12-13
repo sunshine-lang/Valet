@@ -1,3 +1,20 @@
+export interface CatalogSkill {
+  name: string
+  title: string
+  description: string
+}
+
+export interface DraftFile {
+  key: string
+  file: File
+}
+
+export interface ComposerDraft {
+  text: string
+  files: DraftFile[]
+  skills: CatalogSkill[]
+}
+
 export function composerState(text: string, attachments: number, skills: number) {
   const hasContext = attachments > 0 || skills > 0
   return {

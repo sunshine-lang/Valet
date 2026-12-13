@@ -1,11 +1,10 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { api } from '@/lib/api'
-import type { ChatSession, Usage } from '@/lib/types'
+import type { ChatSession } from '@/lib/types'
 
 export const useSessionsStore = defineStore('sessions', () => {
   const sessions = ref<ChatSession[]>([])
-  const usage = ref<Usage | null>(null)
   const agentName = ref('Valet')
   const llmConfigured = ref<boolean | null>(null)
   const modelSetupMessage = ref<string | null>(null)
@@ -24,14 +23,6 @@ export const useSessionsStore = defineStore('sessions', () => {
       listFailed.value = false
     } catch {
       if (request === listRequest) listFailed.value = true
-    }
-  }
-
-  async function refreshUsage() {
-    try {
-      usage.value = await api.usageToday()
-    } catch {
-      usage.value = null
     }
   }
 
@@ -64,14 +55,12 @@ export const useSessionsStore = defineStore('sessions', () => {
 
   return {
     sessions,
-    usage,
     agentName,
     llmConfigured,
     modelSetupMessage,
     backendOnline,
     listFailed,
     refresh,
-    refreshUsage,
     checkHealth,
     remove,
   }

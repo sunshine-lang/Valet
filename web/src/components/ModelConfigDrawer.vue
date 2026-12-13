@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ExternalLinkIcon, EyeIcon, EyeOffIcon, LoaderCircleIcon } from '@lucide/vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import { ExternalLinkIcon, EyeIcon, EyeOffIcon } from '@lucide/vue'
+import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import SettingRow from '@/components/SettingRow.vue'
 import { Button } from '@/components/ui/button'
@@ -29,13 +29,11 @@ const OUTPUT_PRESETS = [
   { label: '64K', value: 65_536 },
 ]
 
-const props = defineProps<{ config: AgentConfig; saving: boolean }>()
+const props = defineProps<{ config: AgentConfig; saving: boolean; providers: ProviderInfo[] }>()
 const emit = defineEmits<{ save: [changes: Partial<AgentConfig> & { api_key: string }] }>()
 
 const OTHER_MODEL = '__other__'
 
-const loadFailed = ref(false)
-const providers = ref<ProviderInfo[]>([])
 const provider = ref('dashscope')
 const apiBase = ref('')
 const apiKey = ref('')
@@ -50,7 +48,7 @@ const inputText = ref('')
 const outputText = ref('')
 const testing = ref(false)
 
-const currentProvider = computed(() => providers.value.find((item) => item.id === provider.value))
+const currentProvider = computed(() => props.providers.find((item) => item.id === provider.value))
 const modelChoice = computed(() => {
   const models = currentProvider.value?.models ?? []
   if (!models.length) return ''
@@ -134,17 +132,8 @@ function apply(config: AgentConfig) {
   outputText.value = textFor(config.max_output_tokens, OUTPUT_PRESETS)
 }
 
-async function load() {
-  loadFailed.value = false
-  try {
-    providers.value = await api.listProviders()
-  } catch {
-    loadFailed.value = true
-  }
-}
-
 function onProvider(value: string) {
-  const next = providers.value.find((item) => item.id === value)
+  const next = props.providers.find((item) => item.id === value)
   const previous = currentProvider.value
   if (!next) return
   const baseWasDefault = !apiBase.value || apiBase.value === previous?.base_url
@@ -165,7 +154,6 @@ function onModelChoice(value: string) {
 }
 
 watch(() => props.config, apply, { immediate: true })
-onMounted(load)
 
 function pick(which: 'input' | 'output', preset: { label: string; value: number }) {
   if (which === 'input') {
@@ -189,11 +177,11 @@ function onOutputText(raw: string) {
   maxOutput.value = parseContext(raw, OUTPUT_PRESETS)
 }
 
-const canSave = computed(() => providers.value.length > 0 && !!model.value.trim())
-defineExpose({ canSave })
+const canSave = computed(() => props.providers.length > 0 && !!model.value.trim())
+defineExpose({ canSave, testing, testConnection })
 
 function save() {
-  if (props.saving || !canSave.value) return
+  if (props.saving || testing.value || !canSave.value) return
   emit('save', {
     provider: provider.value,
     api_base: apiBase.value.trim(),
@@ -208,6 +196,7 @@ function save() {
 }
 
 async function testConnection() {
+  if (testing.value || props.saving) return
   if (!model.value.trim()) {
     toast.error('请先填写模型名称')
     return
@@ -231,12 +220,7 @@ async function testConnection() {
 </script>
 
 <template>
-  <div v-if="loadFailed" role="alert" class="flex items-center gap-3">
-    <p class="text-sm text-destructive">模型配置加载失败</p>
-    <Button variant="outline" @click="load">重试</Button>
-  </div>
-  <p v-else-if="!providers.length" role="status" class="text-sm text-muted-foreground">加载中…</p>
-  <form v-else id="model-settings" class="min-w-0 space-y-6" @submit.prevent="save">
+  <form id="model-settings" class="min-w-0 space-y-4" @submit.prevent="save">
     <div class="flex items-center justify-between gap-2">
       <h2 class="text-sm font-medium">模型连接</h2>
       <a
@@ -297,10 +281,6 @@ async function testConnection() {
               <EyeIcon v-else />
             </Button>
           </div>
-          <Button type="button" variant="outline" :disabled="testing" @click="testConnection">
-            <LoaderCircleIcon v-if="testing" class="animate-spin" />
-            测试连接
-          </Button>
         </div>
       </SettingRow>
       <SettingRow :control="currentProvider?.models.length ? 'model-name' : 'model-id'" label="模型" :hint="capabilityText">

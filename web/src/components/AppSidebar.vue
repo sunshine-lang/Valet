@@ -2,8 +2,8 @@
 import {
   BlocksIcon,
   CalendarClockIcon,
+  ChevronRightIcon,
   ChevronsUpDownIcon,
-  CircleHelpIcon,
   LoaderCircleIcon,
   SettingsIcon,
   ShieldQuestionIcon,
@@ -12,6 +12,7 @@ import {
   TriangleAlertIcon,
   UserRoundIcon,
 } from '@lucide/vue'
+import { useEventListener } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -21,16 +22,17 @@ import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
-  DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent,
   SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuAction,
   SidebarMenuButton, SidebarMenuItem, SidebarTrigger, useSidebar,
 } from '@/components/ui/sidebar'
-import { formatCost, formatTokens } from '@/lib/format'
+import { useOpenSettings } from '@/composables/useSettings'
 import { latestSessionRuns, sessionStamp } from '@/lib/recentSessions'
+import { settingsSection } from '@/lib/settings'
+import { keys, workspaceShortcut } from '@/lib/shortcuts'
 import type { ChatSession } from '@/lib/types'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
@@ -41,7 +43,9 @@ const router = useRouter()
 const sessions = useSessionsStore()
 const chat = useChatStore()
 const traces = useTraceStore()
-const { isMobile, setOpenMobile } = useSidebar()
+const { isMobile, openMobile, setOpenMobile, toggleSidebar } = useSidebar()
+const openSettings = useOpenSettings()
+const commandLabel = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
 const pendingDelete = ref<ChatSession | null>(null)
 let deleteTrigger: HTMLElement | null = null
 const deleting = ref(false)
@@ -113,9 +117,30 @@ async function removeSession() {
   }
 }
 
-function showHelp() {
-  toast.message('在「设置」的「模型」页填写接口地址、API Key 和模型名称。')
-}
+useEventListener('keydown', async (event: KeyboardEvent) => {
+  const action = workspaceShortcut(event)
+  if (!action) return
+  event.preventDefault()
+  // 弹层打开时不操作背后的工作台。移动导航本身可以用同一个快捷键收起。
+  if (event.repeat || settingsSection(route)) return
+  if (document.querySelector('[role="dialog"]:not([data-mobile="true"]), [role="menu"], [role="listbox"], [role="alertdialog"]')) return
+  if (openMobile.value) {
+    if (action === 'sidebar') closeMobile()
+    return
+  }
+  if (action === 'sidebar') {
+    // 焦点在即将隐藏的侧栏中时，复用开关自身的焦点交接。正在编辑则原地保留光标。
+    if (isMobile.value && document.activeElement === document.body) {
+      document.querySelector<HTMLElement>('main [data-sidebar="trigger"]')?.focus()
+    }
+    if (document.activeElement?.closest('[data-slot="sidebar"], [data-sidebar="trigger"]')) {
+      document.querySelector<HTMLElement>('[data-sidebar="trigger"]:not([inert] *)')?.click()
+    } else toggleSidebar()
+    return
+  }
+  await router.push('/')
+  if (route.name === 'home') chat.focusNewChat = true
+})
 </script>
 
 <template>
@@ -136,8 +161,9 @@ function showHelp() {
         <SidebarMenu class="gap-0">
           <SidebarMenuItem>
             <SidebarMenuButton as-child :is-active="route.name === 'home'" class="nav-link">
-              <RouterLink to="/" @click="closeMobile">
+              <RouterLink to="/" aria-keyshortcuts="Meta+K Control+K" @click="closeMobile">
                 <SquarePenIcon /><span>新对话</span>
+                <span aria-hidden="true" class="ml-auto text-xs text-muted-foreground pointer-coarse:hidden">{{ commandLabel }} {{ keys.newChat }}</span>
               </RouterLink>
             </SidebarMenuButton>
           </SidebarMenuItem>
@@ -200,11 +226,11 @@ function showHelp() {
     </SidebarContent>
 
     <SidebarFooter class="p-2.5">
-      <DropdownMenu>
+      <DropdownMenu :modal="false">
         <DropdownMenuTrigger as-child>
           <SidebarMenuButton
             size="lg" class="h-11 gap-2.5 rounded-xl px-2 text-[13.5px] font-medium"
-            aria-label="本地用户，个人菜单"
+            data-settings-trigger="account" aria-label="本地用户，个人菜单"
           >
             <span class="flex size-[29px] shrink-0 items-center justify-center rounded-full bg-(--workspace-action)/15 text-(--workspace-action)">
               <UserRoundIcon />
@@ -213,36 +239,23 @@ function showHelp() {
             <ChevronsUpDownIcon class="ml-auto text-muted-foreground" />
           </SidebarMenuButton>
         </DropdownMenuTrigger>
-        <DropdownMenuContent side="top" align="start" class="w-52 rounded-xl p-1.5">
-          <DropdownMenuItem as-child>
-            <RouterLink to="/settings/model" @click="closeMobile"><SettingsIcon />设置</RouterLink>
+        <DropdownMenuContent side="top" align="start" :side-offset="8" class="rounded-[13px] p-[5px] shadow-lg dark:bg-muted">
+          <DropdownMenuItem class="h-[37px] gap-2.5 rounded-lg px-2.5 text-[13px] pointer-coarse:h-11" @select="openSettings('account')">
+            <SettingsIcon />设置<ChevronRightIcon class="ml-auto size-3.5 text-muted-foreground" />
           </DropdownMenuItem>
-          <DropdownMenuItem @select="showHelp"><CircleHelpIcon />帮助与支持</DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuLabel>今日使用情况</DropdownMenuLabel>
-          <div class="grid gap-1 px-2 pb-2 text-xs tabular-nums text-muted-foreground">
-            <template v-if="sessions.usage">
-              <div class="flex justify-between">
-                <span>运行 {{ sessions.usage.runs }} 次</span>
-                <span>{{ formatTokens(sessions.usage.input_tokens + sessions.usage.output_tokens) }} tokens</span>
-              </div>
-              <span>预估费用 {{ formatCost(sessions.usage.cost_cny) }}</span>
-            </template>
-            <span v-else>暂无用量数据</span>
-          </div>
         </DropdownMenuContent>
       </DropdownMenu>
       <p v-if="sessions.backendOnline === false" class="flex items-center gap-1.5 px-2 text-xs text-destructive">
         <TriangleAlertIcon class="size-3.5" />后端未连接
       </p>
-      <RouterLink
+      <button
         v-else-if="sessions.llmConfigured === false"
-        to="/settings/model"
+        type="button" data-settings-trigger="sidebar"
         class="flex items-center gap-1.5 px-2 text-xs text-muted-foreground hover:underline"
-        @click="closeMobile"
+        @click="openSettings('sidebar')"
       >
         <TriangleAlertIcon class="size-3.5" />未配置 API Key
-      </RouterLink>
+      </button>
     </SidebarFooter>
 
     <!-- 移动导航本身是 Sheet，确认框要在它的弹层内挂载。 -->

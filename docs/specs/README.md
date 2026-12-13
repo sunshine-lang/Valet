@@ -6,7 +6,7 @@
 
 **001 · Valet 工作台改版**　2026-12-13
 
-原型方向已确认。第一阶段 T01、T02 已在 `8e78a32` 集成，[Ego Lite 实测记录](001-valet-workspace/evidence/t01-t02/README.md)可供体验评审。T03–T05 尚未完成，第一阶段仍在进行。
+原型方向已确认。第一阶段已集成 [T01、T02 首页与导航](001-valet-workspace/evidence/t01-t02/README.md)（`8e78a32`）和 [T03、T04 设置、外观与快捷键](001-valet-workspace/evidence/t03-t04/README.md)（`a59211c`）。下一项为 T05 连接与配置。用户体验评审仍待完成。
 
 | 需要回答的问题 | 阅读入口 |
 | --- | --- |
