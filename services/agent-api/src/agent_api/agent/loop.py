@@ -29,6 +29,7 @@ from agent_api.agent.writes import (
     file_version,
     finish_write,
     list_write_receipts,
+    outside_version,
     plan_write,
     verify_before_write,
 )
@@ -787,6 +788,10 @@ class AgentRunner:
                         s, tc, {"error": "rejected_by_user", "message": "用户已拒绝本次操作"}
                     )
                     return None
+                if name in FILE_WRITE and decision.outside:
+                    path = s.ctx.workspace.locate(args.path).virtual
+                    if path in s.ctx.workspace.read_paths and path in s.ctx.read_versions:
+                        attrs["valet.read_version"] = s.ctx.read_versions[path]
                 raise _Paused({
                     "run_id": str(s.run.id),
                     "tool_call_id": call_id,
@@ -813,6 +818,13 @@ class AgentRunner:
                     s, tc, {"error": "rejected_by_user", "message": "用户拒绝执行该操作"}
                 )
                 return None
+            # 审批恢复时 Workspace 已重建。只恢复这张卡对应的已读证明，
+            # 不授予额外的读取权限。写入计划及执行前都要再核对文件版本。
+            proof = card.attributes.get("valet.read_version")
+            if name in FILE_WRITE and decision.outside and proof:
+                path = s.ctx.workspace.locate(args.path).virtual
+                s.ctx.workspace.read_paths.add(path)
+                s.ctx.read_versions[path] = proof
             if matched.choice == "session" and decision.action_class:
                 await self._remember_grant(s, decision.action_class)
             permit_outside = decision.outside
@@ -824,9 +836,12 @@ class AgentRunner:
     async def _invoke(self, s: _RunState, item: _ReadyTool) -> tuple[str, Any]:
         token = allow_outside.set(item.permit_outside)
         try:
-            version = (
-                file_version(s.ctx, item.args.path) if item.tool.name == "read_file" else None
-            )
+            version = None
+            if item.tool.name == "read_file":
+                version = (
+                    outside_version(s.ctx.workspace.locate(item.args.path).path)
+                    if item.permit_outside else file_version(s.ctx, item.args.path)
+                )
             async with asyncio.timeout(item.tool.timeout_s):
                 output = await item.tool.run(item.args, s.ctx)
             if version is not None and isinstance(output, dict) and output.get("path"):

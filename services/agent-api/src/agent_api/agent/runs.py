@@ -146,9 +146,11 @@ class RunManager:
                     raise RunNotFound("插话对应的运行不存在")
             else:
                 target = await self._active(db, session_id)
-            if target is not None and target.status == "awaiting_confirmation":
-                await self._supersede(db, target)
-                target = None
+                # 只有新要求能替换待审批操作。指定了运行的插话可能在编码附件时
+                # 错过执行窗口，此时仍归原运行收件，等待用户选择继续或放弃。
+                if target is not None and target.status == "awaiting_confirmation":
+                    await self._supersede(db, target)
+                    target = None
 
             workspace = None
             if files and self.runner.upload_dir is not None:
@@ -191,7 +193,7 @@ class RunManager:
 
             if target is not None:
                 live = self._live.get(target.id)
-                if live is not None and not live.cancellation.closed:
+                if target.status == "running" and live is not None and not live.cancellation.closed:
                     live.inbox.append(item.id)
                 return serialize_receipt(item)
             return await self._start_stream(run, message, client_id)

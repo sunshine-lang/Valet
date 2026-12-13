@@ -58,6 +58,23 @@ def file_version(ctx: ToolContext, path: str) -> dict | None:
     return _snapshot(ctx.workspace, path)[0]
 
 
+def outside_version(path: Path) -> dict | None:
+    """只在已授权的外部读写中核对文件身份和版本，不为审批额外读取正文。"""
+    try:
+        stat = path.stat()
+        if not S_ISREG(stat.st_mode):
+            return None
+        identity = (
+            str(path.resolve()), stat.st_dev, stat.st_ino, stat.st_size,
+            stat.st_mtime_ns, stat.st_ctime_ns,
+        )
+        return {"version": _sha(os.fsencode(repr(identity)))}
+    except FileNotFoundError:
+        return {"missing": True}
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 def verify_before_write(plan: dict, ctx: ToolContext) -> bool:
     """登记步骤的提交过程可能让出执行权，在实际写入前再次核对。"""
     if plan.get("outside"):
@@ -66,7 +83,10 @@ def verify_before_write(plan: dict, ctx: ToolContext) -> bool:
             loc = ctx.workspace.locate(plan["path"])
         except (WorkspaceError, OSError, ValueError):
             return False
-        return loc.outside and not loc.denied and _sha(os.fsencode(loc.path)) == plan["target"]
+        return (
+            loc.outside and not loc.denied and _sha(os.fsencode(loc.path)) == plan["target"]
+            and outside_version(loc.path) == plan["before"]
+        )
     return plan.get("before") is not None and file_version(ctx, plan["path"]) == plan["before"]
 
 
@@ -115,7 +135,9 @@ async def plan_write(
     has_read = loc.virtual in ws.read_paths
     if prior and not known and (same_request or not has_read):
         return block("上次写入结果无法核对，本次未写入。请先 read_file 核实并等待用户确认")
-    before = plan["before"] = file_version(ctx, path)
+    before = plan["before"] = outside_version(loc.path) if loc.outside else file_version(ctx, path)
+    if loc.outside and (not before or (has_read and ctx.read_versions.get(loc.virtual) != before)):
+        return block("项目外文件未读或已变化，本次未写入。请先 read_file 核实。")
     if not same_request and not has_read:
         if name == "str_replace":
             return block("修改已有文件前必须先 read_file")

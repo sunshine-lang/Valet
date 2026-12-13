@@ -232,3 +232,37 @@ async def test_tightening_permissions_during_a_run_survives_cancel(client, fake_
         assert receipt["queued"]
         await client.post(f"/api/runs/{receipt['run_id']}/cancel")
     assert (await client.get(url)).json()["session"]["permission_mode"] == "ask"
+
+
+async def test_targeted_input_arriving_during_approval_stays_pending(client, fake_llm):
+    url = f"/api/sessions/{await new_session(client)}"
+    fake_llm.script(call("send_notification", {"recipient": "甲", "message": "提醒"}))
+    original = await client.post(url + "/messages", json=payload())
+    run = finished_run(parse_sse(original.text))
+    before = (await client.get(url)).json()
+    assert run["status"] == "awaiting_confirmation"
+
+    # 发送时仍在执行，附件传完才发现原运行已进入审批。
+    extra = {**payload(), "permission_mode": "full", "target_run_id": run["id"]}
+    for _ in range(2):
+        response = (await client.post(url + "/messages", json=extra)).raise_for_status()
+        assert response.headers["content-type"].startswith("application/json")
+        receipt = response.json()
+        assert receipt["state"] == "pending" and receipt["run_id"] == run["id"]
+    detail = (await client.get(url)).json()
+    assert detail["pending_confirmation"] == before["pending_confirmation"]
+    assert len(detail["runs"]) == len(fake_llm.requests) == 1
+    assert detail["session"]["permission_mode"] == "ask"
+    (pending,) = detail["pending_inputs"]
+    assert pending["client_message_id"] == extra["client_message_id"]
+
+    # 只有用户明确发出的新消息才替换旧审批。未处理的补充不会跟过去。
+    fake_llm.script(text("按新要求处理"))
+    new = await client.post(
+        url + "/messages", json={"content": "改为只读", "permission_mode": "ask"}
+    )
+    assert started(new)["run"]["id"] != run["id"]
+    after = (await client.get(url)).json()
+    assert after["runs"][0]["stop_reason"] == "superseded"
+    assert after["pending_confirmation"] is None
+    assert after["pending_inputs"] == detail["pending_inputs"]
