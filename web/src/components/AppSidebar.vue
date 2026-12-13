@@ -67,9 +67,11 @@ function sessionStatus(id: string) {
   if (chat.activeRunId) return 'running'
 }
 
-const recent = computed(() => sessions.sessions.map(session => ({
+const recent = computed(() => chat.recentSessions.map(session => ({
   session,
   status: sessionStatus(session.id),
+  label: chat.sessionLabel(session.id),
+  creating: chat.isCreating(session.id),
   time: sessionStamp(session.updated_at),
 })))
 
@@ -163,7 +165,8 @@ useEventListener('keydown', async (event: KeyboardEvent) => {
             <SidebarMenuButton as-child :is-active="route.name === 'home'" class="nav-link">
               <RouterLink to="/" aria-keyshortcuts="Meta+K Control+K" @click="closeMobile">
                 <SquarePenIcon /><span>新对话</span>
-                <span aria-hidden="true" class="ml-auto text-xs text-muted-foreground pointer-coarse:hidden">{{ commandLabel }} {{ keys.newChat }}</span>
+                <span v-if="chat.sessionLabel(null)" class="ml-auto text-xs text-(--workspace-action)">草稿</span>
+                <span v-else aria-hidden="true" class="ml-auto text-xs text-muted-foreground pointer-coarse:hidden">{{ commandLabel }} {{ keys.newChat }}</span>
               </RouterLink>
             </SidebarMenuButton>
           </SidebarMenuItem>
@@ -187,14 +190,16 @@ useEventListener('keydown', async (event: KeyboardEvent) => {
             <Button size="xs" variant="ghost" @click="sessions.refresh()">重试</Button>
           </div>
           <SidebarMenu class="gap-0">
-            <SidebarMenuItem v-for="{ session, status, time } in recent" :key="session.id">
+            <SidebarMenuItem v-for="{ session, status, label, creating, time } in recent" :key="session.id">
               <SidebarMenuButton
                 as-child
                 :is-active="route.name === 'chat' && route.params.id === session.id"
-                class="h-[35px] gap-1 rounded-lg px-2.5 pr-2.5! text-[13px] pointer-coarse:h-11 pointer-coarse:pr-11!"
+                class="h-[35px] gap-1 rounded-lg px-2.5 text-[13px] pointer-coarse:h-11 pointer-coarse:pr-11!"
+                :class="label ? 'pr-9!' : 'pr-2.5!'"
               >
                 <RouterLink :to="'/c/' + session.id" :title="session.title" @click="closeMobile">
                   <span class="min-w-0 flex-1 truncate">{{ session.title }}</span>
+                  <span v-if="label" class="shrink-0 text-[11.5px] text-(--workspace-action)">{{ label }}</span>
                   <span class="shrink-0 text-[11.5px] text-muted-foreground tabular-nums pointer-fine:group-hover/menu-item:opacity-0 pointer-fine:group-focus-within/menu-item:opacity-0">
                     <ShieldQuestionIcon
                       v-if="status === 'awaiting_confirmation'" role="img" aria-label="待确认"
@@ -204,21 +209,22 @@ useEventListener('keydown', async (event: KeyboardEvent) => {
                       v-else-if="status === 'running'" role="img" aria-label="执行中"
                       class="motion-safe:animate-spin"
                     />
-                    <time v-else aria-hidden="true" class="pointer-coarse:hidden" :datetime="session.updated_at">{{ time }}</time>
+                    <time v-else-if="!label" aria-hidden="true" class="pointer-coarse:hidden" :datetime="session.updated_at">{{ time }}</time>
                   </span>
                 </RouterLink>
               </SidebarMenuButton>
               <SidebarMenuAction
                 class="inset-y-0! right-0 my-auto size-8 text-muted-foreground hover:text-destructive focus-visible:text-destructive after:hidden pointer-coarse:size-11 pointer-fine:opacity-0 group-hover/menu-item:opacity-100! group-focus-within/menu-item:opacity-100!"
                 :aria-label="'删除对话「' + session.title + '」'"
-                title="删除对话"
+                :disabled="creating"
+                :title="creating ? '创建完成后可删除' : '删除对话'"
                 @click="askDelete(session, $event)"
               >
                 <Trash2Icon />
               </SidebarMenuAction>
             </SidebarMenuItem>
           </SidebarMenu>
-          <p v-if="!sessions.sessions.length && !sessions.listFailed" class="px-2.5 py-1 text-xs text-muted-foreground">
+          <p v-if="!recent.length && !sessions.listFailed" class="px-2.5 py-1 text-xs text-muted-foreground">
             还没有对话
           </p>
         </SidebarGroupContent>

@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { acceptHMRUpdate, createPinia, defineStore, setActivePinia } from 'pinia'
 import ts from 'typescript'
 import { computed, ref } from 'vue'
+import { composerState } from '../src/lib/composerState.ts'
 
 export const source = await readFile(new URL('../src/stores/chat.ts', import.meta.url), 'utf8')
 
@@ -11,6 +12,7 @@ export function loadStore(code, hot, overrides = {}) {
     acceptHMRUpdate,
     defineStore,
     computed,
+    composerState,
     ref,
     hot,
     toast: { error() {} },

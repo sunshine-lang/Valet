@@ -75,3 +75,24 @@ test('删除成功后迟到的旧列表不能恢复已删除的对话，列表�
   assert.equal(unavailable.backendOnline, true)
   assert.equal(unavailable.listFailed, true)
 })
+
+test('已创建会话立即可见，列表请求较慢、失败或曾返回同一 ID 都不会丢失或重复', async () => {
+  const slow = Promise.withResolvers()
+  const pending = Promise.withResolvers()
+  const session = { id: 'n', title: '新对话' }
+  const replies = [slow.promise, pending.promise, [{ id: 'n', title: '核对时间表' }]]
+  const sessions = sessionsWith({ listSessions: async () => replies.shift() })
+  const old = sessions.refresh()
+  const creating = sessions.refresh(session)
+  assert.deepEqual(sessions.sessions, [session])
+  slow.resolve([])
+  await old
+  pending.reject(new Error('offline'))
+  await creating
+  assert.equal(sessions.listFailed, true)
+  assert.deepEqual(sessions.sessions, [session])
+  const refreshed = sessions.refresh(session)
+  assert.deepEqual(sessions.sessions, [session])
+  await refreshed
+  assert.deepEqual(sessions.sessions, [{ id: 'n', title: '核对时间表' }])
+})

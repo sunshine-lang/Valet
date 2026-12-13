@@ -7,15 +7,17 @@ import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
 import { recentSessionMatches, sessionStamp } from '@/lib/recentSessions'
+import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
 
 const emit = defineEmits<{ select: [id: string] }>()
 const sessions = useSessionsStore()
+const chat = useChatStore()
 const open = ref(false)
 const input = ref<HTMLInputElement>()
 const results = ref<HTMLUListElement>()
 const query = ref('')
-const matches = computed(() => recentSessionMatches(sessions.sessions, query.value))
+const matches = computed(() => recentSessionMatches(chat.recentSessions, query.value))
 const selectedId = ref<string>()
 const cursor = computed(() => {
   if (!selectedId.value) return 0
@@ -104,17 +106,20 @@ function onKeydown(event: KeyboardEvent) {
         >
           <MessageSquareIcon class="size-4 shrink-0 text-muted-foreground" />
           <span class="min-w-0 flex-1 truncate" :title="session.title">{{ session.title }}</span>
-          <time :datetime="session.updated_at" class="shrink-0 text-xs tabular-nums text-muted-foreground">
+          <span v-if="chat.sessionLabel(session.id)" class="shrink-0 text-xs text-(--workspace-action)">
+            {{ chat.sessionLabel(session.id) }}
+          </span>
+          <time v-else :datetime="session.updated_at" class="shrink-0 text-xs tabular-nums text-muted-foreground">
             {{ sessionStamp(session.updated_at) }}
           </time>
         </li>
       </ul>
       <div v-if="!matches.length" role="status" class="py-6 text-center text-muted-foreground">
-        <template v-if="sessions.listFailed && !sessions.sessions.length">
+        <template v-if="sessions.listFailed && !chat.recentSessions.length">
           最近对话加载失败
           <Button size="sm" variant="outline" @click="sessions.refresh()">重试</Button>
         </template>
-        <template v-else>{{ sessions.sessions.length ? '没有匹配的对话' : '还没有对话' }}</template>
+        <template v-else>{{ chat.recentSessions.length ? '没有匹配的对话' : '还没有对话' }}</template>
       </div>
     </DialogContent>
   </Dialog>

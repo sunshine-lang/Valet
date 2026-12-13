@@ -14,8 +14,10 @@ export const useSessionsStore = defineStore('sessions', () => {
   let listRequest = 0
   let healthRequest: Promise<void> | null = null
 
-  async function refresh() {
+  async function refresh(created?: ChatSession) {
     const request = ++listRequest
+    // 创建成功到列表刷新之间仍能返回该会话，列表请求失败也不会失去入口。
+    if (created && !sessions.value.some(row => row.id === created.id)) sessions.value.unshift(created)
     try {
       const rows = await api.listSessions()
       if (request !== listRequest) return

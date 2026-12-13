@@ -81,7 +81,7 @@ const composerPlaceholder = computed(() => {
 
 const sessionId = computed(() => (route.params.id as string | undefined) ?? null)
 const input = ref(chat.draftFor(sessionId.value))
-const title = computed(() => sessions.sessions.find((s) => s.id === sessionId.value)?.title ?? '新对话')
+const title = computed(() => chat.recentSessions.find((s) => s.id === sessionId.value)?.title ?? '新对话')
 const isEmpty = computed(() => !sessionId.value && chat.messages.length === 0)
 const showSuggestions = computed(() =>
   isEmpty.value && modelReady.value && canSuggest(input.value.text, composer.value?.draftState),
@@ -266,12 +266,14 @@ function openTrace(runId: string | null) {
 
 const skillTitles = computed(() => new Map(catalogSkills.value.map(skill => [skill.name, skill.title])))
 
-async function submit(text: string, files: (File | Attachment)[] = [], skills: string[] = []) {
+async function submit(text?: string, files: (File | Attachment)[] = [], skills: string[] = []) {
   if (!modelReady.value) {
     void openSettings('setup')
     return
   }
-  const sending = chat.send(text, files, skills)
+  // 重新执行历史消息时保留当前编辑内容。
+  const sending = text === undefined ? chat.sendDraft(input.value) : chat.send(text, files, skills)
+  if (!sending) return
   if (!sessionId.value && chat.sessionId) {
     const id = chat.sessionId
     await router.replace(`/c/${id}`)
