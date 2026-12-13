@@ -23,7 +23,7 @@ const props = withDefaults(defineProps<DialogContentProps & { class?: HTMLAttrib
 })
 const emits = defineEmits<DialogContentEmits>()
 
-const delegatedProps = reactiveOmit(props, 'class')
+const delegatedProps = reactiveOmit(props, 'class', 'showCloseButton')
 
 const forwarded = useForwardPropsEmits(delegatedProps, emits)
 </script>
@@ -45,7 +45,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
       >
         <Button variant="ghost" class="absolute top-4 right-4" size="icon-sm">
           <XIcon />
-          <span class="sr-only">Close</span>
+          <span class="sr-only">关闭</span>
         </Button>
       </DialogClose>
     </DialogContent>

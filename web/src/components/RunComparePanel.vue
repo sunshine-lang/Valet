@@ -28,8 +28,8 @@ onMounted(load)
 </script>
 
 <template>
-  <section :aria-label="`运行 ${runId}`" class="min-w-0 space-y-4 rounded-2xl border p-4 md:p-5">
-    <header class="space-y-1">
+  <section :aria-label="`运行 ${runId}`" class="min-w-0 space-y-4 rounded-xl border p-4 wrap-anywhere sm:p-6">
+    <header class="space-y-2 border-b pb-4">
       <div class="flex items-baseline justify-between gap-2">
         <h2 class="font-mono text-sm font-semibold">{{ runId.slice(0, 8) }}</h2>
         <RouterLink :to="`/settings/runs/${runId}`" class="text-xs text-muted-foreground underline">运行详情</RouterLink>
@@ -38,7 +38,7 @@ onMounted(load)
         <p class="text-xs text-muted-foreground">
           {{ formatTime(trace.run.started_at) }} · {{ trace.run.config_snapshot?.model ?? '模型未知' }}
         </p>
-        <p class="whitespace-pre-wrap break-words text-sm">{{ trace.run.input_text }}</p>
+        <p class="text-sm leading-6 whitespace-pre-wrap">{{ trace.run.input_text }}</p>
       </template>
     </header>
     <p v-if="loading" role="status" class="text-sm text-muted-foreground">加载中…</p>
@@ -46,6 +46,6 @@ onMounted(load)
       <p role="alert" class="text-sm text-destructive">{{ error }}</p>
       <Button variant="outline" size="sm" @click="load">重试</Button>
     </div>
-    <TraceTimeline v-else-if="trace" :trace="trace" />
+    <TraceTimeline v-else-if="trace" :trace="trace" class="max-sm:[&>.grid]:grid-cols-2" />
   </section>
 </template>

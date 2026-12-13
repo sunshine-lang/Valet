@@ -455,9 +455,9 @@ defineExpose({ focus })
         />
       </div>
     </div>
-    <div class="mt-2 flex items-center gap-1">
+    <div class="relative mt-2 flex min-w-0 items-center gap-1">
       <input ref="fileInput" type="file" multiple class="hidden" @change="onPick" />
-      <div class="relative">
+      <div class="shrink-0 md:relative">
         <button
           type="button"
           :class="cn(
@@ -472,8 +472,8 @@ defineExpose({ focus })
           <PlusIcon v-else class="size-4" />
         </button>
         <div v-if="attachOpen" class="fixed inset-0 z-10" @click="closeAttach" />
-        <div v-if="attachOpen" class="absolute bottom-full left-0 z-20 mb-2 flex items-end">
-          <div class="w-44 overflow-hidden rounded-2xl border bg-popover py-1 text-popover-foreground shadow-lg">
+        <div v-if="attachOpen" class="absolute bottom-full left-0 z-20 mb-2 flex items-end max-md:right-0">
+          <div class="w-44 overflow-hidden rounded-2xl border bg-popover py-1 text-popover-foreground shadow-lg" :class="attachPage === 'skills' && 'max-md:hidden'">
             <button
               type="button"
               class="flex h-11 w-full items-center gap-3 px-3 text-left text-[14px] hover:bg-muted/70"
@@ -499,7 +499,8 @@ defineExpose({ focus })
           </div>
           <div
             v-if="attachPage === 'skills'"
-            class="mb-1 ml-2 flex max-h-[28rem] w-80 flex-col overflow-hidden rounded-2xl border bg-popover text-popover-foreground shadow-lg"
+            class="flex w-full max-w-80 flex-col overflow-hidden rounded-2xl border bg-popover text-popover-foreground shadow-lg md:mb-1 md:ml-2 md:w-80"
+            :class="hero ? 'max-h-[min(28rem,40dvh)]' : 'max-h-[min(28rem,55dvh)]'"
           >
             <div class="border-b p-2">
               <div class="flex items-center gap-2 rounded-lg bg-muted px-2.5">
@@ -552,7 +553,7 @@ defineExpose({ focus })
           </div>
         </div>
       </div>
-      <div class="relative">
+      <div class="shrink-0 md:relative">
         <button
           type="button"
           :class="cn(
@@ -560,13 +561,15 @@ defineExpose({ focus })
             props.permission === 'full' ? 'text-orange-600' : 'text-muted-foreground',
           )"
           :disabled="disabled"
+          :aria-label="permissionLabel"
+          :title="permissionLabel"
           @click="permissionOpen = !permissionOpen; attachOpen = false; menuOpen = false"
         >
           <component :is="permissionIcon" class="size-3.5" />
-          {{ permissionLabel }}
+          <span class="max-md:hidden">{{ permissionLabel }}</span>
         </button>
         <div v-if="permissionOpen" class="fixed inset-0 z-10" @click="permissionOpen = false" />
-        <div v-if="permissionOpen" class="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border bg-popover py-1 text-popover-foreground shadow-lg">
+        <div v-if="permissionOpen" class="absolute bottom-full left-0 z-20 mb-2 max-h-[40dvh] w-72 overflow-auto rounded-xl border bg-popover py-1 text-popover-foreground shadow-lg max-md:max-w-full">
           <button
             v-for="item in permissions"
             :key="item.id"
@@ -583,9 +586,9 @@ defineExpose({ focus })
           </button>
         </div>
       </div>
-      <div class="ml-auto flex items-center gap-3">
+      <div class="ml-auto flex min-w-0 items-center gap-1.5 md:gap-3">
       <ContextMeter v-model:open="contextOpen" :limit="context.limit" :parts="contextParts" />
-      <div class="relative min-w-0">
+      <div class="min-w-0 md:relative">
         <button
           type="button"
           class="flex max-w-full items-center gap-1.5 text-[13px] text-muted-foreground hover:text-foreground disabled:opacity-50"
@@ -596,8 +599,8 @@ defineExpose({ focus })
           <span class="shrink-0">{{ effortLabel }}</span>
         </button>
         <div v-if="menuOpen" class="fixed inset-0 z-10" @click="menuOpen = false" />
-        <div v-if="menuOpen" class="absolute right-0 bottom-full z-20 mb-2">
-          <div class="relative w-64">
+        <div v-if="menuOpen" class="absolute right-0 bottom-full z-20 mb-2 max-md:inset-x-0">
+          <div class="relative w-full md:w-64">
           <div class="overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-lg">
             <button
               type="button"
@@ -621,8 +624,8 @@ defineExpose({ focus })
           <div
             v-if="menuPage !== 'main'"
             :class="cn(
-              'absolute right-full mr-1 max-h-64 w-40 overflow-y-auto rounded-xl border bg-popover py-1 text-popover-foreground shadow-lg',
-              menuPage === 'model' ? 'bottom-1/2' : 'bottom-0',
+              'max-h-[min(14rem,28dvh)] overflow-y-auto rounded-xl border bg-popover py-1 text-popover-foreground shadow-lg max-md:mt-1 md:absolute md:right-full md:mr-1 md:w-40',
+              menuPage === 'model' ? 'md:bottom-1/2' : 'md:bottom-0',
             )"
           >
             <template v-if="menuPage === 'model'">

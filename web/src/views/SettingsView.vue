@@ -1,224 +1,167 @@
 <script setup lang="ts">
-import {
-  ActivityIcon,
-  CpuIcon,
-  PaletteIcon,
-  SlidersHorizontalIcon,
-  WrenchIcon,
-  XIcon,
-  type LucideIcon,
-} from '@lucide/vue'
-import { computed, onMounted, ref } from 'vue'
+import { CheckIcon, LoaderCircleIcon } from '@lucide/vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
+import ManagementPage from '@/components/ManagementPage.vue'
 import ModelConfigDrawer from '@/components/ModelConfigDrawer.vue'
-import PageHeader from '@/components/PageHeader.vue'
+import SettingRow from '@/components/SettingRow.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useTheme } from '@/composables/useTheme'
 import { api, ApiError } from '@/lib/api'
 import type { AgentConfig } from '@/lib/types'
-import { cn } from '@/lib/utils'
+import { useSessionsStore } from '@/stores/sessions'
 import RunDetailView from '@/views/RunDetailView.vue'
 import RunsView from '@/views/RunsView.vue'
 import ToolsView from '@/views/ToolsView.vue'
 
-type SectionId = 'general' | 'appearance' | 'model' | 'tools' | 'runs'
-
-const groups: { label: string; items: { id: SectionId; label: string; icon: LucideIcon; hint: string }[] }[] = [
-  {
-    label: '设置',
-    items: [
-      { id: 'general', label: '通用', icon: SlidersHorizontalIcon, hint: '运行步数、超时和系统提示词' },
-      { id: 'appearance', label: '外观', icon: PaletteIcon, hint: '界面主题' },
-    ],
-  },
-  {
-    label: '功能',
-    items: [
-      { id: 'model', label: '模型', icon: CpuIcon, hint: '接口地址、API Key 和模型名称' },
-      { id: 'tools', label: '工具', icon: WrenchIcon, hint: '工具开关、参数与超时' },
-    ],
-  },
-  {
-    label: '观测',
-    items: [{ id: 'runs', label: '运行记录', icon: ActivityIcon, hint: '每次对话的耗时、token 和费用' }],
-  },
-]
+const sections = [
+  { id: 'general', label: '通用' },
+  { id: 'appearance', label: '外观' },
+  { id: 'model', label: '模型' },
+  { id: 'tools', label: '工具' },
+] as const
 
 const route = useRoute()
 const router = useRouter()
+const sessions = useSessionsStore()
 const { isDark, toggle } = useTheme()
+const isRuns = computed(() => route.params.section === 'runs' || route.name === 'settings-run')
+const section = computed(() => sections.find((item) => item.id === route.params.section)?.id ?? 'general')
 
-const sections = groups.flatMap((group) => group.items)
-
-const runId = computed(() => {
-  const value = route.params.id
-  return Array.isArray(value) ? value[0] : value
-})
-
-const section = computed(() => {
-  if (runId.value || route.path.startsWith('/settings/runs')) return 'runs'
-  const value = route.params.section
-  const id = Array.isArray(value) ? value[0] : value
-  return sections.some((item) => item.id === id) ? (id as SectionId) : 'general'
-})
-
-const current = computed(() => sections.find((item) => item.id === section.value) ?? sections[0]!)
-
-const general = ref<AgentConfig | null>(null)
-const savingGeneral = ref(false)
-
-onMounted(async () => {
-  try {
-    general.value = (await api.getAgentConfig()).config
-  } catch {
-    toast.error('通用设置加载失败')
+function generalFields(config: AgentConfig) {
+  return {
+    temperature: config.temperature,
+    max_steps: config.max_steps,
+    run_timeout_s: config.run_timeout_s,
+    stream_idle_s: config.stream_idle_s,
+    max_consecutive_failures: config.max_consecutive_failures,
+    system_prompt: config.system_prompt,
   }
-})
+}
 
-async function saveGeneral() {
-  if (!general.value) return
-  savingGeneral.value = true
+const config = ref<AgentConfig | null>(null)
+const general = ref<ReturnType<typeof generalFields> | null>(null)
+const modelForm = ref<InstanceType<typeof ModelConfigDrawer> | null>(null)
+const loadFailed = ref(false)
+const saving = ref(false)
+
+async function load() {
+  loadFailed.value = false
   try {
-    const res = await api.updateAgentConfig(general.value)
-    general.value = res.config
-    toast.success('通用设置已保存')
+    const result = await api.getAgentConfig()
+    config.value = result.config
+    general.value = generalFields(result.config)
+  } catch {
+    loadFailed.value = true
+  }
+}
+
+watch(isRuns, (runs) => {
+  if (!runs && !config.value) load()
+}, { immediate: true })
+
+async function save(changes: Partial<AgentConfig> & { api_key?: string }) {
+  if (saving.value) return
+  saving.value = true
+  try {
+    // PUT 替换完整配置，只将本页编辑的字段合入最新配置。
+    const latest = await api.getAgentConfig()
+    const result = await api.updateAgentConfig({ ...latest.config, ...changes })
+    config.value = result.config
+    if ('model' in changes) {
+      await sessions.checkHealth()
+      if (sessions.llmConfigured) toast.success('模型配置已保存，可以开始对话')
+      else toast.message('模型选项已保存，请继续填写 API Key')
+    } else if ('system_prompt' in changes) {
+      general.value = generalFields(result.config)
+      toast.success('通用设置已保存')
+    }
   } catch (error) {
     toast.error(error instanceof ApiError ? error.message : '保存失败')
   } finally {
-    savingGeneral.value = false
+    saving.value = false
   }
 }
-
-function openSection(id: SectionId) {
-  router.push(`/settings/${id}`)
-}
-
-const itemClass = (active: boolean) =>
-  cn(
-    'flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-colors',
-    active
-      ? 'bg-sidebar-accent font-medium text-foreground shadow-xs ring-1 ring-black/5 dark:ring-white/10'
-      : 'text-foreground/75 hover:bg-sidebar-accent/70 hover:text-foreground',
-  )
 </script>
 
 <template>
-  <div class="flex h-full bg-background text-foreground">
-    <aside class="flex w-60 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
-      <div class="flex h-14 items-center gap-2 px-3">
-        <button
-          class="flex size-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
-          title="关闭设置"
-          @click="router.push('/')"
-        >
-          <XIcon class="size-4" />
-        </button>
-        <span class="text-[15px] font-semibold tracking-tight">设置</span>
-      </div>
+  <RunDetailView v-if="isRuns && route.params.id" />
+  <RunsView v-else-if="isRuns" />
+  <ManagementPage v-else title="设置">
+    <template #actions>
+      <Button
+        v-if="section === 'general' || section === 'model'"
+        type="submit"
+        :form="`${section}-settings`"
+        :disabled="saving || !config || (section === 'model' && !modelForm?.canSave)"
+      >
+        <LoaderCircleIcon v-if="saving" class="animate-spin" />
+        <CheckIcon v-else />
+        保存
+      </Button>
+    </template>
 
-      <nav class="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-4">
-        <div v-for="group in groups" :key="group.label">
-          <div class="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground">{{ group.label }}</div>
-          <button
-            v-for="item in group.items"
-            :key="item.id"
-            type="button"
-            :class="cn(itemClass(section === item.id), 'mt-0.5')"
-            @click="openSection(item.id)"
-          >
-            <component :is="item.icon" class="size-4" />
-            {{ item.label }}
-          </button>
-        </div>
-      </nav>
-    </aside>
+    <Tabs :model-value="section" class="min-w-0 gap-6" @update:model-value="(id) => router.push(`/settings/${id}`)">
+      <TabsList class="w-60 max-w-full" aria-label="设置分类">
+        <TabsTrigger v-for="item in sections" :key="item.id" :value="item.id">{{ item.label }}</TabsTrigger>
+      </TabsList>
 
-    <main class="flex min-w-0 flex-1 flex-col">
-      <PageHeader
-        :title="runId ? '运行详情' : current.label"
-        :subtitle="runId ? undefined : current.hint"
-      />
-      <div class="min-h-0 flex-1 overflow-y-auto">
-        <div :class="cn('mx-auto px-6 py-8', section === 'runs' ? 'max-w-6xl' : 'max-w-3xl')">
-        <section v-if="section === 'general'" class="max-w-xl">
-          <div v-if="general" class="divide-y rounded-2xl border px-5">
-            <label class="flex items-center justify-between gap-6 py-4">
-              <span>
-                <span class="block text-sm font-medium">采样温度</span>
-                <span class="mt-0.5 block text-xs text-muted-foreground">函数调用建议 0 到 0.3</span>
-              </span>
-              <Input v-model.number="general.temperature" type="number" min="0" max="2" step="0.05" class="w-28" />
-            </label>
-            <label class="flex items-center justify-between gap-6 py-4">
-              <span>
-                <span class="block text-sm font-medium">最大步数</span>
-                <span class="mt-0.5 block text-xs text-muted-foreground">单次运行最多调用模型几次</span>
-              </span>
-              <Input v-model.number="general.max_steps" type="number" min="1" max="20" class="w-28" />
-            </label>
-            <label class="flex items-center justify-between gap-6 py-4">
-              <span>
-                <span class="block text-sm font-medium">运行上限（秒）</span>
-                <span class="mt-0.5 block text-xs text-muted-foreground">到点后不再调用工具，用已有结果收尾。正在输出时不会被掐断</span>
-              </span>
-              <Input v-model.number="general.run_timeout_s" type="number" min="60" max="3600" class="w-28" />
-            </label>
-            <label class="flex items-center justify-between gap-6 py-4">
-              <span>
-                <span class="block text-sm font-medium">空闲超时（秒）</span>
-                <span class="mt-0.5 block text-xs text-muted-foreground">持续有输出就不会中断。这么久没有任何新内容，才视为卡住</span>
-              </span>
-              <Input v-model.number="general.stream_idle_s" type="number" min="15" max="300" class="w-28" />
-            </label>
-            <label class="flex items-center justify-between gap-6 py-4">
-              <span>
-                <span class="block text-sm font-medium">连续失败上限</span>
-                <span class="mt-0.5 block text-xs text-muted-foreground">工具连续失败几次后停止</span>
-              </span>
-              <Input v-model.number="general.max_consecutive_failures" type="number" min="1" max="10" class="w-28" />
-            </label>
-            <div class="py-4">
-              <div class="text-sm font-medium">系统提示词</div>
-              <Textarea v-model="general.system_prompt" rows="8" class="mt-2 font-mono text-[12.5px] leading-relaxed" />
+      <TabsContent value="appearance">
+        <h2 class="mb-6 text-sm font-medium">界面主题</h2>
+        <div class="rounded-xl border">
+          <SettingRow control="dark-mode" label="深色模式" hint="关闭后使用浅色界面。">
+            <div class="flex sm:justify-end">
+              <Switch id="dark-mode" :model-value="isDark" @update:model-value="toggle" />
             </div>
-            <div class="flex justify-end py-4">
-              <Button size="sm" class="rounded-lg" :disabled="savingGeneral" @click="saveGeneral">
-                保存
-              </Button>
-            </div>
-          </div>
-          <p v-else class="text-sm text-muted-foreground">加载中…</p>
-        </section>
-
-        <section v-else-if="section === 'appearance'" class="max-w-xl">
-          <div class="flex items-center justify-between gap-6 rounded-2xl border px-5 py-4">
-            <span>
-              <span class="block text-sm font-medium">深色模式</span>
-              <span class="mt-0.5 block text-xs text-muted-foreground">关闭后使用浅色界面</span>
-            </span>
-            <Switch :model-value="isDark" @update:model-value="toggle" />
-          </div>
-        </section>
-
-        <section v-else-if="section === 'model'">
-          <ModelConfigDrawer />
-        </section>
-
-        <section v-else-if="section === 'tools'">
-          <p class="mb-4 text-sm text-muted-foreground">按需启用工具。文件工具可访问项目目录，项目外访问由权限设置控制。</p>
-          <ToolsView />
-        </section>
-
-        <section v-else>
-          <RunDetailView v-if="runId" />
-          <RunsView v-else />
-        </section>
+          </SettingRow>
         </div>
+      </TabsContent>
+
+      <div v-if="section !== 'appearance' && loadFailed" role="alert" class="flex items-center gap-3">
+        <p class="text-sm text-destructive">设置加载失败</p>
+        <Button variant="outline" @click="load">重试</Button>
       </div>
-    </main>
-  </div>
+      <p v-else-if="section !== 'appearance' && !config" role="status" class="text-sm text-muted-foreground">加载中…</p>
+      <template v-else-if="config">
+        <TabsContent value="general">
+          <form v-if="general" id="general-settings" @submit.prevent="save(general)">
+            <h2 class="mb-6 text-sm font-medium">运行参数</h2>
+            <fieldset :disabled="saving" class="min-w-0 divide-y rounded-xl border">
+              <SettingRow control="temperature" label="采样温度" hint="使用工具时建议设为 0 到 0.3。">
+                <Input id="temperature" v-model.number="general.temperature" type="number" min="0" max="2" step="any" required />
+              </SettingRow>
+              <SettingRow control="max-steps" label="最大步数" hint="单次运行最多调用模型的次数。">
+                <Input id="max-steps" v-model.number="general.max_steps" type="number" min="1" max="20" required />
+              </SettingRow>
+              <SettingRow control="run-timeout" label="运行上限（秒）" hint="到达上限后停止调用工具，用已有结果完成回答。">
+                <Input id="run-timeout" v-model.number="general.run_timeout_s" type="number" min="1" max="3600" required />
+              </SettingRow>
+              <SettingRow control="stream-idle" label="空闲超时（秒）" hint="模型连续多久没有输出后结束等待。">
+                <Input id="stream-idle" v-model.number="general.stream_idle_s" type="number" min="1" max="300" required />
+              </SettingRow>
+              <SettingRow control="max-failures" label="连续失败上限" hint="工具连续失败多少次后停止运行。">
+                <Input id="max-failures" v-model.number="general.max_consecutive_failures" type="number" min="1" max="10" required />
+              </SettingRow>
+              <div class="space-y-3 p-4 sm:p-6">
+                <Label for="system-prompt">系统提示词</Label>
+                <Textarea id="system-prompt" v-model="general.system_prompt" rows="8" maxlength="8000" class="max-h-96 min-h-40 leading-6" />
+              </div>
+            </fieldset>
+          </form>
+        </TabsContent>
+        <TabsContent value="model" class="min-w-0">
+          <ModelConfigDrawer ref="modelForm" :config="config" :saving="saving" @save="save" />
+        </TabsContent>
+        <TabsContent value="tools" class="min-w-0">
+          <ToolsView :enabled="config.enabled_tools" :saving="saving" @change="(tools) => save({ enabled_tools: tools })" />
+        </TabsContent>
+      </template>
+    </Tabs>
+  </ManagementPage>
 </template>

@@ -1,22 +1,52 @@
 <script setup lang="ts">
-import { CheckIcon, PlusIcon, RefreshCwIcon, SearchIcon, UploadIcon, XIcon } from '@lucide/vue'
+import {
+  BlocksIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  FileIcon,
+  FileInputIcon,
+  FileOutputIcon,
+  FileTextIcon,
+  type LucideIcon,
+  PlusIcon,
+  PresentationIcon,
+  RefreshCwIcon,
+  SearchIcon,
+  UploadIcon,
+} from '@lucide/vue'
+import { DialogTrigger } from 'reka-ui'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { toast } from 'vue-sonner'
 import MarkdownText from '@/components/MarkdownText.vue'
-import PageHeader from '@/components/PageHeader.vue'
+import ManagementPage from '@/components/ManagementPage.vue'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api, ApiError } from '@/lib/api'
-import type { SkillDetail, SkillInfo } from '@/lib/types'
-import { cn } from '@/lib/utils'
+import type { SkillInfo } from '@/lib/types'
 
 type Tab = 'market' | 'builtin' | 'installed'
+
+const skillIcons: Record<string, LucideIcon> = {
+  docx: FileTextIcon,
+  pdf: FileIcon,
+  pptx: PresentationIcon,
+  'read-uploads': FileInputIcon,
+  'write-output': FileOutputIcon,
+}
 
 const route = useRoute()
 const skills = ref<SkillInfo[]>([])
 const tab = ref<Tab>('builtin')
 const query = ref('')
-const selected = ref<SkillDetail | null>(null)
+const selected = ref<SkillInfo | null>(null)
+const skillBody = ref<string | null>(null)
+const toolbar = ref<HTMLElement>()
+let detailTrigger: HTMLElement | null = null
 const loading = ref(true)
 const adding = ref(false)
 const importing = ref(false)
@@ -56,20 +86,40 @@ async function load() {
   }
 }
 
-async function openSkill(skill: SkillInfo) {
+function openSkill(skill: SkillInfo, event?: MouseEvent) {
+  detailTrigger = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  selected.value = skill
+}
+
+function restoreFocus() {
+  const target = detailTrigger?.isConnected ? detailTrigger : toolbar.value?.querySelector('input')
+  target?.focus()
+  detailTrigger = null
+}
+
+watch(selected, async (skill, _, onCleanup) => {
+  if (!skill) return
+  skillBody.value = null
+  let current = true
+  onCleanup(() => {
+    current = false
+  })
   try {
-    selected.value = await api.getSkill(skill.name)
+    const detail = await api.getSkill(skill.name)
+    if (current) skillBody.value = detail.body
   } catch (error) {
+    if (!current) return
+    selected.value = null
     toast.error(error instanceof ApiError ? error.message : '技能内容加载失败')
   }
-}
+})
 
 async function install(skill: SkillInfo) {
   busyName.value = skill.name
   try {
     await api.installSkill(skill.name)
+    skill.installed = true
     await load()
-    if (selected.value?.name === skill.name) await openSkill(skill)
   } catch (error) {
     toast.error(error instanceof ApiError ? error.message : '安装失败')
   } finally {
@@ -95,6 +145,7 @@ function openZipPicker() {
 }
 
 async function importZip(file: File) {
+  if (importing.value) return
   if (!file.name.toLowerCase().endsWith('.zip')) {
     toast.error('请上传 .zip 压缩包')
     return
@@ -109,9 +160,15 @@ async function importZip(file: File) {
     }
     const result = await api.importSkill(file.name, btoa(binary), installAfterImport.value)
     toast.success(`已导入 ${result.title}`)
+    const showImported = adding.value
     adding.value = false
     await load()
-    await openSkill({ name: result.name, title: result.title, description: '', source: 'user', installed: result.installed })
+    if (showImported && !selected.value) {
+      tab.value = 'installed'
+      query.value = ''
+      const imported = skills.value.find(skill => skill.name === result.name && skill.source === 'user')
+      openSkill(imported ?? { ...result, description: '', source: 'user' })
+    }
   } catch (error) {
     toast.error(error instanceof ApiError ? error.message : '导入失败')
   } finally {
@@ -144,170 +201,138 @@ onMounted(load)
 </script>
 
 <template>
-  <PageHeader title="技能">
+  <ManagementPage title="技能">
     <template #actions>
-      <div class="relative">
-        <SearchIcon class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-        <input
-          v-model="query"
-          type="search"
-          placeholder="搜索技能"
-          class="h-8 w-44 rounded-lg border bg-background pr-2 pl-8 text-[13px] outline-none placeholder:text-muted-foreground focus:ring-1 focus:ring-ring/40"
-        />
-      </div>
-      <Button variant="outline" size="icon-sm" class="rounded-lg" title="刷新" @click="load">
-        <RefreshCwIcon />
-      </Button>
-      <Button size="sm" class="rounded-lg" @click="adding = !adding">
-        <PlusIcon />
-        添加
-      </Button>
-    </template>
-  </PageHeader>
-
-  <div v-if="adding" class="fixed inset-0 z-40 flex items-center justify-center bg-black/30 p-6" @click.self="adding = false">
-    <div class="w-full max-w-lg rounded-2xl border bg-background p-5 shadow-xl">
-      <div class="flex items-center justify-between">
-        <h2 class="text-[16px] font-semibold">导入技能</h2>
-        <button type="button" class="rounded-md p-1 text-muted-foreground hover:bg-muted" @click="adding = false">
-          <XIcon class="size-4" />
-        </button>
-      </div>
-      <input ref="zipInput" type="file" accept=".zip,application/zip" class="hidden" @change="onZipPick" />
-      <button
-        type="button"
-        :class="cn(
-          'mt-4 flex w-full flex-col items-center justify-center rounded-xl border border-dashed px-6 py-10 text-muted-foreground hover:bg-muted/40',
-          draggingZip && 'bg-muted/60 text-foreground',
-        )"
-        @click="openZipPicker"
-        @dragover.prevent="draggingZip = true"
-        @dragleave="draggingZip = false"
-        @drop.prevent="onZipDrop"
-      >
-        <UploadIcon class="size-8" />
-        <span class="mt-3 text-[14px]">{{ importing ? '正在导入…' : '拖拽文件或点击上传' }}</span>
-      </button>
-      <label class="mt-4 flex items-center gap-2 text-[13px]">
-        <input v-model="installAfterImport" type="checkbox" class="size-4 accent-foreground" />
-        导入后立即启用
-      </label>
-      <div class="mt-4 text-[13px] leading-6">
-        <div class="font-medium">文件要求</div>
-        <ul class="mt-1 list-disc pl-5 text-muted-foreground">
-          <li>文件夹或者 .zip 需要包含 SKILL.md 文件</li>
-          <li>.md 文件需包含 YAML 格式的技能名称和描述</li>
-        </ul>
-      </div>
-    </div>
-  </div>
-
-  <div class="flex gap-6 border-b px-6">
-    <button
-      v-for="item in ([
-        ['market', '市场'],
-        ['builtin', '内置'],
-        ['installed', `已安装 ${installedCount}`],
-      ] as const)"
-      :key="item[0]"
-      type="button"
-      :class="cn(
-        'border-b-2 py-2.5 text-[13px]',
-        tab === item[0] ? 'border-foreground font-medium' : 'border-transparent text-muted-foreground hover:text-foreground',
-      )"
-      @click="tab = item[0]"
-    >
-      {{ item[1] }}
-    </button>
-  </div>
-
-  <div class="flex min-h-0 flex-1">
-    <div class="min-w-0 flex-1 overflow-y-auto px-6 py-4">
-      <p v-if="loading" class="py-12 text-center text-sm text-muted-foreground">加载中…</p>
-      <div v-else-if="!visible.length" class="mx-auto max-w-md py-12 text-center text-sm text-muted-foreground">
-        <p v-if="query">没有匹配的技能</p>
-        <template v-else-if="tab === 'market'">
-          <p>市场还没有可安装的技能。</p>
-          <button type="button" class="mt-3 font-medium text-foreground underline-offset-4 hover:underline" @click="tab = 'builtin'">
-            查看内置技能
-          </button>
-        </template>
-        <template v-else-if="tab === 'installed'">
-          <p>还没有安装额外技能。内置技能可以直接在对话里使用。</p>
-          <button type="button" class="mt-3 font-medium text-foreground underline-offset-4 hover:underline" @click="tab = 'builtin'">
-            查看内置技能
-          </button>
-        </template>
-        <p v-else>还没有内置技能。可以用右上角的添加按钮上传 ZIP。</p>
-      </div>
-      <div v-else class="mx-auto flex max-w-3xl flex-col gap-2">
-        <button
-          v-for="skill in visible"
-          :key="skill.name"
-          type="button"
-          :class="cn(
-            'flex items-start gap-3 rounded-xl border px-4 py-3 text-left hover:bg-muted/50',
-            selected?.name === skill.name && 'border-foreground/20 bg-muted/40',
-          )"
-          @click="openSkill(skill)"
-        >
-          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-[11px] font-semibold">
-            {{ skill.title.slice(0, 1) }}
-          </span>
-          <span class="min-w-0 flex-1">
-            <span class="flex items-center gap-2">
-              <span class="truncate text-[14px] font-medium">{{ skill.title }}</span>
-              <span v-if="skill.title !== skill.name" class="font-mono text-[11px] text-muted-foreground">{{ skill.name }}</span>
-            </span>
-            <span class="mt-0.5 line-clamp-2 block text-[12px] leading-5 text-muted-foreground">
-              {{ skill.description }}
-            </span>
-          </span>
-          <CheckIcon v-if="skill.source === 'market' && skill.installed" class="mt-1 size-4 shrink-0 text-emerald-600" />
-          <Button
-            v-else-if="skill.source === 'market'"
-            size="sm"
-            variant="outline"
-            class="rounded-lg"
-            :disabled="busyName === skill.name"
-            @click.stop="install(skill)"
-          >
-            使用
+      <Dialog v-model:open="adding">
+        <DialogTrigger as-child>
+          <Button :disabled="importing">
+            <PlusIcon />
+            导入技能
           </Button>
-        </button>
-      </div>
-    </div>
+        </DialogTrigger>
+        <DialogContent class="max-h-[90dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>导入技能</DialogTitle>
+            <DialogDescription>
+              上传包含 SKILL.md 的 ZIP 压缩包，文件头需用 YAML 声明技能名称和描述。
+            </DialogDescription>
+          </DialogHeader>
+          <input ref="zipInput" type="file" accept=".zip,application/zip" hidden @change="onZipPick" />
+          <Button
+            type="button"
+            variant="outline"
+            class="h-auto flex-col gap-3 rounded-xl border-dashed px-4 py-10"
+            :class="{ 'bg-muted': draggingZip }"
+            :disabled="importing"
+            @click="openZipPicker"
+            @dragover.prevent="draggingZip = true"
+            @dragleave="draggingZip = false"
+            @drop.prevent="onZipDrop"
+          >
+            <UploadIcon class="size-7 text-muted-foreground" />
+            {{ importing ? '正在导入…' : '拖入 ZIP 文件或点击上传' }}
+          </Button>
+          <label class="flex items-center justify-between gap-3">
+            导入后立即启用
+            <Switch v-model="installAfterImport" :disabled="importing" />
+          </label>
+        </DialogContent>
+      </Dialog>
+    </template>
 
-    <aside v-if="selected" class="flex w-[420px] shrink-0 flex-col border-l">
-      <div class="flex items-start justify-between gap-3 border-b px-5 py-4">
-        <div class="min-w-0">
-          <h2 class="truncate text-[15px] font-semibold">{{ selected.title }}</h2>
-          <p class="mt-1 font-mono text-[11px] text-muted-foreground">{{ selected.name }}</p>
+    <Tabs v-model="tab" class="min-w-0 gap-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <TabsList aria-label="技能来源">
+          <TabsTrigger value="market">市场</TabsTrigger>
+          <TabsTrigger value="builtin">内置</TabsTrigger>
+          <TabsTrigger value="installed">已安装 {{ installedCount }}</TabsTrigger>
+        </TabsList>
+        <div ref="toolbar" class="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+          <div class="relative min-w-0 flex-1 sm:w-56">
+            <SearchIcon class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input v-model="query" type="search" placeholder="搜索技能" aria-label="搜索技能" class="pl-9" />
+          </div>
+          <Button variant="outline" size="icon" title="刷新" aria-label="刷新技能" :disabled="loading" @click="load">
+            <RefreshCwIcon :class="loading && 'animate-spin'" />
+          </Button>
         </div>
-        <Button
-          v-if="selected.source === 'user'"
-          size="sm"
-          variant="outline"
-          class="rounded-lg"
-          :disabled="busyName === selected.name"
-          @click="removeUserSkill(selected)"
-        >
-          移除
-        </Button>
-        <Button
-          v-else-if="selected.source === 'market' && !selected.installed"
-          size="sm"
-          class="rounded-lg"
-          :disabled="busyName === selected.name"
-          @click="install(selected)"
-        >
-          使用
-        </Button>
       </div>
-      <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-        <p class="text-[13px] leading-6 text-muted-foreground">{{ selected.description }}</p>
-        <MarkdownText :source="selected.body" class="mt-4 text-[14px] leading-7" />
-      </div>
-    </aside>
-  </div>
+      <TabsContent :key="tab" :value="tab">
+        <p v-if="loading" role="status" class="py-12 text-center text-muted-foreground">正在加载技能…</p>
+        <div v-else-if="!visible.length" class="flex flex-col items-center gap-3 rounded-xl border border-dashed px-4 py-12 text-center text-muted-foreground">
+          <template v-if="query.trim()">
+            <p>没有匹配的技能</p>
+            <Button variant="outline" size="sm" @click="query = ''">清除搜索</Button>
+          </template>
+          <template v-else-if="tab !== 'builtin'">
+            <p>{{ tab === 'market' ? '市场还没有可安装的技能。' : '还没有安装额外技能。内置技能可以直接在对话里使用。' }}</p>
+            <Button variant="outline" size="sm" @click="tab = 'builtin'">查看内置技能</Button>
+          </template>
+          <p v-else>还没有内置技能。</p>
+        </div>
+        <ul v-else class="divide-y overflow-hidden rounded-xl border">
+          <li v-for="skill in visible" :key="skill.source + ':' + skill.name" class="flex items-center hover:bg-muted/50">
+            <button
+              type="button"
+              class="flex min-w-0 flex-1 items-center gap-3 p-4 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none sm:gap-3.5 sm:px-5 sm:py-4.5"
+              aria-haspopup="dialog"
+              @click="openSkill(skill, $event)"
+            >
+              <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted">
+                <component :is="skillIcons[skill.name] ?? BlocksIcon" class="size-4.5" />
+              </span>
+              <span class="flex min-w-0 flex-1 flex-col gap-1">
+                <span class="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                  <span class="font-medium wrap-anywhere">{{ skill.title }}</span>
+                  <span v-if="skill.title !== skill.name" class="font-mono text-xs text-muted-foreground wrap-anywhere">{{ skill.name }}</span>
+                </span>
+                <span class="line-clamp-2 leading-5 text-muted-foreground wrap-anywhere">{{ skill.description }}</span>
+              </span>
+              <span v-if="skill.source === 'market' && skill.installed" class="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                <CheckIcon class="size-4" />
+                <span class="sr-only sm:not-sr-only">已安装</span>
+              </span>
+              <ChevronRightIcon class="size-4 shrink-0 text-muted-foreground" />
+            </button>
+            <Button
+              v-if="skill.source === 'market' && !skill.installed"
+              variant="outline"
+              size="sm"
+              class="mr-4"
+              :disabled="!!busyName"
+              @click="install(skill)"
+            >
+              使用
+            </Button>
+          </li>
+        </ul>
+      </TabsContent>
+    </Tabs>
+
+    <Sheet :open="!!selected" @update:open="(open) => { if (!open) selected = null }">
+      <SheetContent
+        side="right"
+        class="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-lg"
+        @close-auto-focus.prevent="restoreFocus"
+      >
+        <template v-if="selected">
+          <SheetHeader class="border-b px-5 py-4 pr-14">
+            <SheetTitle class="text-base wrap-anywhere">{{ selected.title }}</SheetTitle>
+            <SheetDescription class="font-mono text-xs wrap-anywhere">{{ selected.name }}</SheetDescription>
+          </SheetHeader>
+          <div class="min-h-0 flex-1 overflow-y-auto p-5">
+            <p class="mb-4 leading-relaxed text-muted-foreground wrap-anywhere">{{ selected.description }}</p>
+            <p v-if="skillBody === null" role="status" class="text-muted-foreground">正在加载技能内容…</p>
+            <MarkdownText v-else :source="skillBody" class="leading-7 wrap-anywhere" />
+          </div>
+          <div v-if="selected.source === 'user' || (selected.source === 'market' && !selected.installed)" class="flex justify-end border-t p-4">
+            <Button v-if="selected.source === 'user'" variant="destructive" :disabled="!!busyName" @click="removeUserSkill(selected)">
+              移除
+            </Button>
+            <Button v-else :disabled="!!busyName" @click="install(selected)">使用</Button>
+          </div>
+        </template>
+      </SheetContent>
+    </Sheet>
+  </ManagementPage>
 </template>

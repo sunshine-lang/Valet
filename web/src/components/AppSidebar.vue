@@ -1,23 +1,37 @@
 <script setup lang="ts">
 import {
+  ActivityIcon,
   BlocksIcon,
   CalendarClockIcon,
-  ChevronDownIcon,
   ChevronsUpDownIcon,
   CircleHelpIcon,
   MessageSquareIcon,
-  PanelLeftCloseIcon,
-  PanelLeftOpenIcon,
+  MoonIcon,
   SettingsIcon,
   SquarePenIcon,
+  SunIcon,
   Trash2Icon,
   TriangleAlertIcon,
 } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle,
+} from '@/components/ui/dialog'
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
+  DropdownMenuSeparator, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import {
+  Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent,
+  SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuAction,
+  SidebarMenuButton, SidebarMenuItem, SidebarTrigger, useSidebar,
+} from '@/components/ui/sidebar'
+import { useTheme } from '@/composables/useTheme'
 import { formatCost, formatTokens } from '@/lib/format'
-import { cn } from '@/lib/utils'
+import type { ChatSession } from '@/lib/types'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
 
@@ -25,240 +39,193 @@ const route = useRoute()
 const router = useRouter()
 const sessions = useSessionsStore()
 const chat = useChatStore()
-const accountOpen = ref(false)
-const pendingDelete = ref<string | null>(null)
-const usageOpen = ref(false)
-const collapsed = ref(localStorage.getItem('valet-sidebar') === 'collapsed')
-const agentName = computed(() => sessions.agentName)
-const agentInitial = computed(() => agentName.value.slice(0, 1) || 'A')
-
-function toggleSidebar() {
-  collapsed.value = !collapsed.value
-  localStorage.setItem('valet-sidebar', collapsed.value ? 'collapsed' : 'expanded')
-  if (collapsed.value) {
-    accountOpen.value = false
-    usageOpen.value = false
-  }
-}
-
-function toggleAccount() {
-  accountOpen.value = !accountOpen.value
-  if (!accountOpen.value) usageOpen.value = false
-}
-
-function openSettings() {
-  accountOpen.value = false
-  usageOpen.value = false
-  router.push('/settings/model')
-}
-
-function showHelp() {
-  accountOpen.value = false
-  toast.message('在「设置」里填写接口地址、API Key 和模型名称。')
-}
-
-function askRemove(id: string) {
-  pendingDelete.value = pendingDelete.value === id ? null : id
-}
-
-async function removeSession(id: string) {
-  pendingDelete.value = null
-  try {
-    await sessions.remove(id)
-    chat.forgetSession(id)
-    if (route.params.id === id) router.push('/')
-  } catch {
-    toast.error('删除失败')
-  }
-}
-
+const { isDark, toggle } = useTheme()
+const { isMobile, open, setOpenMobile } = useSidebar()
+const compact = computed(() => !isMobile.value && !open.value)
+const initial = computed(() => sessions.agentName.slice(0, 1) || 'V')
+const pendingDelete = ref<ChatSession | null>(null)
+const deleting = ref(false)
+const inRuns = computed(() => route.path.startsWith('/settings/runs'))
 const places = [
   { to: '/skills', label: '技能', icon: BlocksIcon },
   { to: '/schedules', label: '定时任务', icon: CalendarClockIcon },
+  { to: '/settings/runs', label: '运行记录', icon: ActivityIcon },
 ]
 
-const itemClass = (active: boolean) =>
-  cn(
-    'flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-colors',
-    active
-      ? 'bg-sidebar-accent font-medium text-foreground ring-1 ring-black/5 dark:ring-white/10'
-      : 'text-foreground/75 hover:bg-sidebar-accent/70 hover:text-foreground',
-  )
+function closeMobile() {
+  setOpenMobile(false)
+}
+
+watch(() => route.fullPath, closeMobile)
+watch(isMobile, closeMobile)
+
+async function removeSession() {
+  const session = pendingDelete.value
+  if (!session || deleting.value) return
+  deleting.value = true
+  try {
+    await sessions.remove(session.id)
+    chat.forgetSession(session.id)
+    pendingDelete.value = null
+    if (route.name === 'chat' && route.params.id === session.id) await router.push('/')
+  } catch {
+    toast.error('删除失败，请重试')
+  } finally {
+    deleting.value = false
+  }
+}
+
+function showHelp() {
+  toast.message('在「设置」的「模型」页填写接口地址、API Key 和模型名称。')
+}
 </script>
 
 <template>
-  <aside
-    :class="cn(
-      'flex shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground transition-[width] duration-200',
-      collapsed ? 'w-16' : 'w-60',
-    )"
-  >
-    <div :class="cn('flex h-14 items-center gap-2.5', collapsed ? 'justify-center px-2' : 'px-4')">
-      <div v-if="!collapsed" class="flex size-7 items-center justify-center rounded-lg bg-foreground text-background">
-        <span class="text-[13px] font-bold">{{ agentInitial }}</span>
-      </div>
-      <span v-if="!collapsed" class="text-[15px] font-semibold tracking-tight">{{ agentName }}</span>
-      <button
-        type="button"
-        :class="cn(
-          'flex size-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
-          !collapsed && 'ml-auto',
-        )"
-        :title="collapsed ? '展开侧边栏' : '收起侧边栏'"
-        @click="toggleSidebar"
-      >
-        <PanelLeftOpenIcon v-if="collapsed" class="size-4" />
-        <PanelLeftCloseIcon v-else class="size-4" />
-      </button>
-    </div>
+  <Sidebar collapsible="icon">
+    <SidebarHeader class="flex-row items-center gap-2.5 py-4 group-data-[collapsible=icon]:justify-center">
+      <template v-if="!compact">
+        <span class="ml-2 flex size-7 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sm font-semibold text-sidebar-primary-foreground">
+          {{ initial }}
+        </span>
+        <span class="min-w-0 flex-1 truncate font-semibold tracking-tight">{{ sessions.agentName }}</span>
+      </template>
+      <SidebarTrigger
+        :aria-label="isMobile ? '关闭导航' : compact ? '展开侧栏' : '收起侧栏'"
+        :title="isMobile ? '关闭导航' : compact ? '展开侧栏' : '收起侧栏'"
+      />
+    </SidebarHeader>
+    <SidebarGroup class="pt-0">
+      <nav aria-label="主导航">
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton as-child :is-active="route.name === 'home'" tooltip="新对话">
+              <RouterLink to="/" @click="chat.reset(); closeMobile()">
+                <SquarePenIcon /><span>新对话</span>
+              </RouterLink>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem v-for="place in places" :key="place.to">
+            <SidebarMenuButton as-child :is-active="route.path.startsWith(place.to)" :tooltip="place.label">
+              <RouterLink :to="place.to" @click="closeMobile">
+                <component :is="place.icon" /><span>{{ place.label }}</span>
+              </RouterLink>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </nav>
+    </SidebarGroup>
 
-    <div :class="collapsed ? 'px-2' : 'px-3'">
-      <RouterLink
-        to="/"
-        :class="cn(itemClass(route.path === '/'), collapsed && 'justify-center px-0')"
-        :title="collapsed ? '新对话' : undefined"
-        @click="chat.reset()"
-      >
-        <SquarePenIcon class="size-4" />
-        <span v-if="!collapsed">新对话</span>
-      </RouterLink>
-      <RouterLink
-        v-for="item in places"
-        :key="item.to"
-        :to="item.to"
-        :title="collapsed ? item.label : undefined"
-        :class="cn(itemClass(route.path === item.to), 'mt-0.5', collapsed && 'justify-center px-0')"
-      >
-        <component :is="item.icon" class="size-4" />
-        <span v-if="!collapsed">{{ item.label }}</span>
-      </RouterLink>
-    </div>
+    <SidebarContent class="group-data-[collapsible=icon]:overflow-y-auto">
+      <SidebarGroup>
+        <SidebarGroupLabel>最近对话</SidebarGroupLabel>
+        <SidebarGroupContent>
+          <SidebarMenu>
+            <SidebarMenuItem v-for="session in sessions.sessions" :key="session.id">
+              <SidebarMenuButton
+                as-child
+                :is-active="route.name === 'chat' && route.params.id === session.id"
+                :tooltip="session.title"
+              >
+                <RouterLink :to="'/c/' + session.id" :title="session.title" @click="closeMobile">
+                  <MessageSquareIcon class="text-muted-foreground" />
+                  <span>{{ session.title }}</span>
+                </RouterLink>
+              </SidebarMenuButton>
+              <SidebarMenuAction
+                show-on-hover
+                :aria-label="'删除对话「' + session.title + '」'"
+                title="删除对话"
+                @click="pendingDelete = session"
+              >
+                <Trash2Icon />
+              </SidebarMenuAction>
+            </SidebarMenuItem>
+          </SidebarMenu>
+          <p v-if="!sessions.sessions.length && !compact" class="px-2 text-xs text-muted-foreground">
+            还没有对话
+          </p>
+        </SidebarGroupContent>
+      </SidebarGroup>
+    </SidebarContent>
 
-    <div :class="cn('mt-4 flex min-h-0 flex-1 flex-col', collapsed ? 'px-2' : 'px-3')">
-      <div v-if="!collapsed" class="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground">
-        最近对话
-      </div>
-      <div class="min-h-0 flex-1 space-y-0.5 overflow-y-auto pb-2">
-        <div
-          v-for="s in sessions.sessions"
-          :key="s.id"
-          class="group"
-        >
-          <div class="relative">
-            <RouterLink
-              :to="`/c/${s.id}`"
-              :title="s.title"
-              :class="cn(itemClass(route.params.id === s.id), collapsed ? 'justify-center px-0' : 'pr-8')"
-            >
-              <span v-if="collapsed" class="text-[12px] font-medium">{{ s.title.trim().slice(0, 1) || '…' }}</span>
-              <MessageSquareIcon v-else class="size-3.5 shrink-0 opacity-60" />
-              <span v-if="!collapsed" class="truncate">{{ s.title }}</span>
+    <SidebarFooter>
+      <SidebarMenu>
+        <SidebarMenuItem>
+          <SidebarMenuButton as-child :is-active="route.path.startsWith('/settings/') && !inRuns" tooltip="设置">
+            <RouterLink to="/settings/model" @click="closeMobile">
+              <SettingsIcon /><span>设置</span>
             </RouterLink>
-            <button
-              v-if="!collapsed"
-              class="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-md p-1 text-muted-foreground opacity-0 hover:bg-background hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-              title="删除对话"
-              @click.stop="askRemove(s.id)"
-            >
-              <Trash2Icon class="size-3.5" />
-            </button>
-          </div>
-          <div
-            v-if="!collapsed && pendingDelete === s.id"
-            class="mt-1 rounded-lg bg-muted px-2.5 py-2 text-[12px]"
-          >
-            <p>删除「{{ s.title }}」？删除后无法恢复。</p>
-            <div class="mt-2 flex gap-2">
-              <button type="button" class="font-medium text-destructive" @click="removeSession(s.id)">删除</button>
-              <button type="button" class="text-muted-foreground" @click="pendingDelete = null">取消</button>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      </SidebarMenu>
+      <div class="flex items-center gap-1 border-t pt-2 group-data-[collapsible=icon]:flex-col">
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child>
+            <SidebarMenuButton size="lg" class="min-w-0 flex-1" :aria-label="sessions.agentName + ' 使用情况和帮助'">
+              <span class="flex size-8 shrink-0 items-center justify-center rounded-full bg-sidebar-primary font-medium text-sidebar-primary-foreground">
+                {{ initial }}
+              </span>
+              <span v-if="!compact" class="truncate font-medium">{{ sessions.agentName }}</span>
+              <ChevronsUpDownIcon v-if="!compact" class="ml-auto text-muted-foreground" />
+            </SidebarMenuButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent :side="compact ? 'right' : 'top'" align="start" class="w-56">
+            <DropdownMenuLabel>今日使用情况</DropdownMenuLabel>
+            <div class="grid gap-1 px-2 pb-2 text-sm tabular-nums">
+              <template v-if="sessions.usage">
+                <div class="flex justify-between">
+                  <span>运行 {{ sessions.usage.runs }} 次</span>
+                  <span>{{ formatTokens(sessions.usage.input_tokens + sessions.usage.output_tokens) }} tokens</span>
+                </div>
+                <span>预估费用 {{ formatCost(sessions.usage.cost_cny) }}</span>
+              </template>
+              <span v-else>暂无用量数据</span>
             </div>
-          </div>
-        </div>
-        <p v-if="!sessions.sessions.length && !collapsed" class="px-2.5 py-2 text-xs text-muted-foreground">
-          还没有对话
-        </p>
-      </div>
-    </div>
-
-    <div v-if="accountOpen" class="fixed inset-0 z-20" @click="toggleAccount" />
-    <div :class="cn('relative z-30', collapsed ? 'p-2' : 'p-3')">
-      <div
-        v-if="accountOpen"
-        :class="cn(
-          'absolute z-30 mb-2 overflow-hidden rounded-xl border bg-background text-foreground shadow-lg',
-          collapsed ? 'bottom-0 left-full ml-2 w-56' : 'inset-x-3 bottom-full',
-        )"
-      >
-        <button
-          class="flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-[13px] hover:bg-muted/70"
-          @click="usageOpen = !usageOpen"
+            <DropdownMenuSeparator />
+            <DropdownMenuItem as-child>
+              <RouterLink to="/settings/runs" @click="closeMobile"><ActivityIcon />查看运行记录</RouterLink>
+            </DropdownMenuItem>
+            <DropdownMenuItem @select="showHelp"><CircleHelpIcon />帮助与支持</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          :aria-label="isDark ? '切换到浅色' : '切换到深色'"
+          :title="isDark ? '切换到浅色' : '切换到深色'"
+          @click="toggle"
         >
-          <MessageSquareIcon class="size-4 text-muted-foreground" />
-          <span class="flex-1">使用情况</span>
-          <ChevronDownIcon :class="cn('size-3.5 text-muted-foreground transition-transform', usageOpen && 'rotate-180')" />
-        </button>
-        <div v-if="usageOpen" class="space-y-2 border-t px-3 py-2.5 text-[12px] text-muted-foreground">
-          <template v-if="sessions.usage">
-            <div class="flex justify-between tabular-nums">
-              <span>今日运行 {{ sessions.usage.runs }} 次</span>
-              <span>{{ formatTokens(sessions.usage.input_tokens + sessions.usage.output_tokens) }} tokens</span>
-            </div>
-            <p class="tabular-nums">预估费用 {{ formatCost(sessions.usage.cost_cny) }}</p>
-          </template>
-          <p v-else>暂无用量数据</p>
-          <RouterLink to="/settings/runs" class="inline-block font-medium text-foreground hover:underline" @click="accountOpen = false">
-            查看运行记录
-          </RouterLink>
-        </div>
-        <div class="border-t">
-          <button
-            class="flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-[13px] hover:bg-muted/70"
-            @click="openSettings"
-          >
-            <SettingsIcon class="size-4 text-muted-foreground" />
-            设置
-          </button>
-          <button
-            class="flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-[13px] text-muted-foreground hover:bg-muted/70"
-            @click="showHelp"
-          >
-            <CircleHelpIcon class="size-4" />
-            帮助与支持
-          </button>
-        </div>
+          <SunIcon v-if="isDark" /><MoonIcon v-else />
+        </Button>
       </div>
-
-      <button
-        :class="cn(
-          'flex w-full items-center gap-2.5 rounded-xl py-1.5 text-left hover:bg-background',
-          collapsed ? 'justify-center px-0' : 'px-1.5',
-        )"
-        :title="collapsed ? agentName : undefined"
-        @click="toggleAccount"
-      >
-        <span class="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-[13px] font-semibold text-background">
-          {{ agentInitial }}
-        </span>
-        <span v-if="!collapsed" class="min-w-0 flex-1">
-          <span class="block truncate text-[13px] font-semibold leading-5">{{ agentName }}</span>
-        </span>
-        <ChevronsUpDownIcon v-if="!collapsed" class="size-3.5 shrink-0 text-muted-foreground" />
-      </button>
-
-      <p
-        v-if="!collapsed && sessions.backendOnline === false"
-        class="mt-1 flex items-center gap-1.5 px-1.5 text-[11px] text-destructive"
-      >
-        <TriangleAlertIcon class="size-3 shrink-0" />
-        后端未连接
+      <p v-if="!compact && sessions.backendOnline === false" class="flex items-center gap-1.5 px-2 text-xs text-destructive">
+        <TriangleAlertIcon class="size-3.5" />后端未连接
       </p>
-      <p
-        v-else-if="!collapsed && sessions.llmConfigured === false"
-        class="mt-1 flex items-center gap-1.5 px-1.5 text-[11px] text-amber-700 dark:text-amber-400"
+      <RouterLink
+        v-else-if="!compact && sessions.llmConfigured === false"
+        to="/settings/model"
+        class="flex items-center gap-1.5 px-2 text-xs text-muted-foreground hover:underline"
+        @click="closeMobile"
       >
-        <TriangleAlertIcon class="size-3 shrink-0" />
-        未配置 API Key
-      </p>
-    </div>
-  </aside>
+        <TriangleAlertIcon class="size-3.5" />未配置 API Key
+      </RouterLink>
+    </SidebarFooter>
+  </Sidebar>
+
+  <Dialog :open="!!pendingDelete" @update:open="value => { if (!value && !deleting) pendingDelete = null }">
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>删除对话？</DialogTitle>
+        <DialogDescription class="wrap-anywhere">
+          「{{ pendingDelete?.title }}」将被永久删除。
+        </DialogDescription>
+      </DialogHeader>
+      <div class="flex justify-end gap-2">
+        <DialogClose as-child><Button variant="outline" :disabled="deleting">取消</Button></DialogClose>
+        <Button variant="destructive" :disabled="deleting" @click="removeSession">
+          {{ deleting ? '删除中…' : '删除' }}
+        </Button>
+      </div>
+    </DialogContent>
+  </Dialog>
 </template>

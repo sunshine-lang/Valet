@@ -43,7 +43,7 @@ function toggle() {
 </script>
 
 <template>
-  <div class="relative">
+  <div class="shrink-0 md:relative">
     <button
       type="button"
       class="flex size-8 items-center justify-center rounded-full text-muted-foreground hover:text-foreground"
@@ -79,7 +79,7 @@ function toggle() {
     <div v-if="open" class="fixed inset-0 z-10" @click="open = false" />
     <div
       v-if="open"
-      class="absolute right-0 bottom-full z-20 mb-2 w-72 rounded-2xl border bg-popover p-4 text-popover-foreground shadow-xl"
+      class="absolute right-0 bottom-full z-20 mb-2 max-h-[45dvh] w-72 overflow-auto rounded-2xl border bg-popover p-4 text-popover-foreground shadow-xl max-md:max-w-full"
     >
       <div class="flex items-center justify-between">
         <span class="text-[14px] font-medium">上下文用量</span>

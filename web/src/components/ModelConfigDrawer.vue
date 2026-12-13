@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { ExternalLinkIcon, EyeIcon, EyeOffIcon, LoaderCircleIcon } from '@lucide/vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
+import SettingRow from '@/components/SettingRow.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import {
   Select,
@@ -15,7 +15,6 @@ import {
 } from '@/components/ui/select'
 import { api, ApiError } from '@/lib/api'
 import type { AgentConfig, ProviderInfo } from '@/lib/types'
-import { useSessionsStore } from '@/stores/sessions'
 
 const INPUT_PRESETS = [
   { label: '32K', value: 32_768 },
@@ -30,11 +29,12 @@ const OUTPUT_PRESETS = [
   { label: '64K', value: 65_536 },
 ]
 
-const sessions = useSessionsStore()
+const props = defineProps<{ config: AgentConfig; saving: boolean }>()
+const emit = defineEmits<{ save: [changes: Partial<AgentConfig> & { api_key: string }] }>()
 
 const OTHER_MODEL = '__other__'
 
-const loaded = ref<AgentConfig | null>(null)
+const loadFailed = ref(false)
 const providers = ref<ProviderInfo[]>([])
 const provider = ref('dashscope')
 const apiBase = ref('')
@@ -48,7 +48,6 @@ const maxInput = ref<number | null>(null)
 const maxOutput = ref<number | null>(null)
 const inputText = ref('')
 const outputText = ref('')
-const saving = ref(false)
 const testing = ref(false)
 
 const currentProvider = computed(() => providers.value.find((item) => item.id === provider.value))
@@ -57,14 +56,17 @@ const modelChoice = computed(() => {
   if (!models.length) return ''
   return models.some((item) => item.id === model.value) ? model.value : OTHER_MODEL
 })
-const keyPlaceholder = computed(() => {
-  const savedBase = loaded.value?.api_base || currentProvider.value?.base_url || ''
+const hasSavedKey = computed(() => {
+  const savedBase = props.config.api_base || currentProvider.value?.base_url || ''
   const nextBase = apiBase.value.trim() || currentProvider.value?.base_url || ''
-  if (loaded.value?.api_key_set && loaded.value.provider === provider.value && savedBase === nextBase) return '已保存，留空则不修改'
+  return props.config.api_key_set && props.config.provider === provider.value && savedBase === nextBase
+})
+const keyHint = computed(() => {
+  if (hasSavedKey.value) return '留空时继续使用已保存的密钥。'
   const current = currentProvider.value
-  if (current?.env_key_set) return `留空则使用环境变量 ${current.env_key}`
-  if (current?.env_key) return `输入 API Key，或设置 ${current.env_key}`
-  return '输入你的 API Key'
+  if (current?.env_key_set) return `留空时使用环境变量 ${current.env_key} 中的密钥。`
+  if (current?.env_key) return `也可以通过环境变量 ${current.env_key} 设置密钥。`
+  return '填写供应商提供的密钥。'
 })
 
 const catalogModel = computed(() =>
@@ -117,7 +119,6 @@ function parseContext(raw: string, presets: { label: string; value: number }[]) 
 }
 
 function apply(config: AgentConfig) {
-  loaded.value = config
   provider.value = config.provider || 'dashscope'
   if (provider.value === 'custom' && !config.api_base) provider.value = 'dashscope'
   apiBase.value = config.api_base
@@ -134,9 +135,12 @@ function apply(config: AgentConfig) {
 }
 
 async function load() {
-  const [res, list] = await Promise.all([api.getAgentConfig(), api.listProviders(), sessions.checkHealth()])
-  providers.value = list
-  apply(res.config)
+  loadFailed.value = false
+  try {
+    providers.value = await api.listProviders()
+  } catch {
+    loadFailed.value = true
+  }
 }
 
 function onProvider(value: string) {
@@ -149,7 +153,7 @@ function onProvider(value: string) {
   showKey.value = false
   if (baseWasDefault) apiBase.value = next.base_url
   const ids = next.models.map((item) => item.id)
-  if (ids.length && !ids.includes(model.value)) model.value = ids[0]
+  if (ids[0] && !ids.includes(model.value)) model.value = ids[0]
 }
 
 function onModelChoice(value: string) {
@@ -160,9 +164,8 @@ function onModelChoice(value: string) {
   model.value = value
 }
 
-onMounted(() => {
-  load().catch(() => toast.error('模型配置加载失败'))
-})
+watch(() => props.config, apply, { immediate: true })
+onMounted(load)
 
 function pick(which: 'input' | 'output', preset: { label: string; value: number }) {
   if (which === 'input') {
@@ -186,31 +189,22 @@ function onOutputText(raw: string) {
   maxOutput.value = parseContext(raw, OUTPUT_PRESETS)
 }
 
-async function save() {
-  if (!loaded.value || !model.value.trim()) return
-  saving.value = true
-  try {
-    const res = await api.updateAgentConfig({
-      ...loaded.value,
-      provider: provider.value,
-      api_base: apiBase.value.trim(),
-      api_key: apiKey.value.trim(),
-      model: model.value.trim(),
-      tool_calling: toolCalling.value,
-      image_input: imageInput.value,
-      custom_protocol: customProtocol.value,
-      max_input_tokens: maxInput.value,
-      max_output_tokens: maxOutput.value,
-    })
-    apply(res.config)
-    await sessions.checkHealth()
-    if (sessions.llmConfigured) toast.success('模型配置已保存，可以开始对话')
-    else toast.message('模型选项已保存，请继续填写 API Key')
-  } catch (error) {
-    toast.error(error instanceof ApiError ? error.message : '保存失败')
-  } finally {
-    saving.value = false
-  }
+const canSave = computed(() => providers.value.length > 0 && !!model.value.trim())
+defineExpose({ canSave })
+
+function save() {
+  if (props.saving || !canSave.value) return
+  emit('save', {
+    provider: provider.value,
+    api_base: apiBase.value.trim(),
+    api_key: apiKey.value.trim(),
+    model: model.value.trim(),
+    tool_calling: toolCalling.value,
+    image_input: imageInput.value,
+    custom_protocol: customProtocol.value,
+    max_input_tokens: maxInput.value,
+    max_output_tokens: maxOutput.value,
+  })
 }
 
 async function testConnection() {
@@ -225,7 +219,7 @@ async function testConnection() {
       api_base: apiBase.value.trim(),
       api_key: apiKey.value.trim(),
       model: model.value.trim(),
-      thinking: loaded.value?.thinking ?? false,
+      thinking: props.config.thinking,
     })
     toast.success('连接成功')
   } catch (error) {
@@ -237,167 +231,155 @@ async function testConnection() {
 </script>
 
 <template>
-  <div class="max-w-xl space-y-4">
-      <div v-if="loaded" class="space-y-4 rounded-2xl border p-5">
-        <div class="space-y-1.5">
-          <div class="flex items-center justify-between gap-2">
-            <Label>供应商（OpenAI 兼容 API）</Label>
-            <a
-              v-if="currentProvider?.docs_url"
-              :href="currentProvider.docs_url"
-              :aria-label="`查看${currentProvider.name}官方 API 文档`"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
+  <div v-if="loadFailed" role="alert" class="flex items-center gap-3">
+    <p class="text-sm text-destructive">模型配置加载失败</p>
+    <Button variant="outline" @click="load">重试</Button>
+  </div>
+  <p v-else-if="!providers.length" role="status" class="text-sm text-muted-foreground">加载中…</p>
+  <form v-else id="model-settings" class="min-w-0 space-y-6" @submit.prevent="save">
+    <div class="flex items-center justify-between gap-2">
+      <h2 class="text-sm font-medium">模型连接</h2>
+      <a
+        v-if="currentProvider?.docs_url"
+        :href="currentProvider.docs_url"
+        :aria-label="`查看${currentProvider.name}官方 API 文档`"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
+      >
+        查看文档
+        <ExternalLinkIcon class="size-3.5" aria-hidden="true" />
+      </a>
+    </div>
+    <fieldset :disabled="saving" class="min-w-0 divide-y rounded-xl border">
+      <SettingRow control="provider" label="供应商" hint="选择支持 OpenAI 兼容接口的供应商。">
+        <Select :model-value="provider" :disabled="saving" @update:model-value="(value) => onProvider(String(value))">
+          <SelectTrigger id="provider" class="w-full"><SelectValue placeholder="选择供应商" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem v-for="item in providers" :key="item.id" :value="item.id">{{ item.name }}</SelectItem>
+          </SelectContent>
+        </Select>
+      </SettingRow>
+      <SettingRow
+        control="api-base"
+        label="接口地址"
+        :hint="currentProvider?.base_url ? '留空时使用供应商的默认地址。' : '填写兼容 OpenAI 的接口地址。'"
+      >
+        <Input
+          id="api-base"
+          v-model="apiBase"
+          :placeholder="currentProvider?.base_url || 'https://api.example.com/v1'"
+          maxlength="500"
+          autocomplete="off"
+        />
+      </SettingRow>
+      <SettingRow control="api-key" label="API Key" :hint="keyHint">
+        <div class="flex items-center gap-2">
+          <div class="relative min-w-0 flex-1">
+            <Input
+              id="api-key"
+              v-model="apiKey"
+              :type="showKey ? 'text' : 'password'"
+              class="pr-10"
+              :placeholder="hasSavedKey || currentProvider?.env_key_set ? '选填' : '输入 API Key'"
+              maxlength="500"
+              autocomplete="off"
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              class="absolute top-1/2 right-0.5 -translate-y-1/2 text-muted-foreground"
+              :aria-label="showKey ? '隐藏 API Key' : '显示 API Key'"
+              @click="showKey = !showKey"
             >
-              查看文档
-              <ExternalLinkIcon class="size-3.5" aria-hidden="true" />
-            </a>
-          </div>
-          <Select :model-value="provider" @update:model-value="(value) => onProvider(String(value))">
-            <SelectTrigger class="w-full"><SelectValue placeholder="选择供应商" /></SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="item in providers" :key="item.id" :value="item.id">{{ item.name }}</SelectItem>
-            </SelectContent>
-          </Select>
-          <p class="text-xs text-muted-foreground">填写 API Key 并选择模型后，可先测试连接，再保存配置。</p>
-        </div>
-
-        <div class="space-y-1.5">
-          <Label for="api-base">接口地址</Label>
-          <Input
-            id="api-base"
-            v-model="apiBase"
-            :placeholder="currentProvider?.base_url || 'https://api.example.com/v1'"
-            autocomplete="off"
-          />
-          <p v-if="provider !== 'custom' && currentProvider?.base_url" class="text-xs text-muted-foreground">
-            留空则使用 {{ currentProvider.base_url }}
-          </p>
-        </div>
-
-        <div class="space-y-1.5">
-          <Label for="api-key">API Key</Label>
-          <div class="flex gap-2">
-            <div class="relative min-w-0 flex-1">
-              <Input
-                id="api-key"
-                v-model="apiKey"
-                :type="showKey ? 'text' : 'password'"
-                class="pr-9"
-                :placeholder="keyPlaceholder"
-                autocomplete="off"
-              />
-              <button
-                type="button"
-                class="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                @click="showKey = !showKey"
-              >
-                <EyeOffIcon v-if="showKey" class="size-4" />
-                <EyeIcon v-else class="size-4" />
-              </button>
-            </div>
-            <Button variant="outline" size="sm" class="h-9 shrink-0 rounded-lg" :disabled="testing" @click="testConnection">
-              <LoaderCircleIcon v-if="testing" class="animate-spin" />
-              测试连接
+              <EyeOffIcon v-if="showKey" />
+              <EyeIcon v-else />
             </Button>
           </div>
-        </div>
-
-        <div class="space-y-1.5">
-          <Label for="model-name">模型</Label>
-          <Select
-            v-if="currentProvider?.models.length"
-            :model-value="modelChoice"
-            @update:model-value="(value) => onModelChoice(String(value))"
-          >
-            <SelectTrigger id="model-name" class="w-full"><SelectValue placeholder="选择模型" /></SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="item in currentProvider.models" :key="item.id" :value="item.id">
-                {{ item.label }}
-              </SelectItem>
-              <SelectItem :value="OTHER_MODEL">其他模型…</SelectItem>
-            </SelectContent>
-          </Select>
-          <Input
-            v-if="!currentProvider?.models.length || modelChoice === OTHER_MODEL"
-            id="model-id"
-            v-model="model"
-            class="font-mono"
-            placeholder="输入模型 ID，例如 gpt-4.1"
-            maxlength="128"
-            autocomplete="off"
-          />
-          <p v-if="capabilityText" class="text-xs text-muted-foreground">{{ capabilityText }}</p>
-        </div>
-
-        <template v-if="showAdvanced">
-        <div class="space-y-2">
-          <div class="text-sm font-medium">高级配置</div>
-          <p class="text-xs text-muted-foreground">目录里的模型会自动带上这些能力。只有自定义供应商，或手填的模型 ID，才需要自己选。</p>
-          <div class="divide-y rounded-xl border px-3">
-            <div v-for="item in checks" :key="item.key" class="flex items-center justify-between gap-4 py-3">
-              <span>
-                <span class="block text-[13px]">{{ item.label }}</span>
-                <span class="mt-0.5 block text-xs text-muted-foreground">{{ item.hint }}</span>
-              </span>
-              <Switch :model-value="item.get()" @update:model-value="(value) => item.set(value === true)" />
-            </div>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-2 gap-4">
-          <div class="space-y-1.5">
-            <Label for="max-input">输入</Label>
-            <Input
-              id="max-input"
-              :model-value="inputText"
-              placeholder="使用提供商默认值"
-              @update:model-value="(value) => onInputText(String(value))"
-            />
-            <div class="flex gap-3 text-xs text-muted-foreground">
-              <button
-                v-for="preset in INPUT_PRESETS"
-                :key="preset.label"
-                type="button"
-                class="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
-                :class="maxInput === preset.value && 'bg-muted font-medium text-foreground'"
-                @click="pick('input', preset)"
-              >
-                {{ preset.label }}
-              </button>
-            </div>
-          </div>
-          <div class="space-y-1.5">
-            <Label for="max-output">输出</Label>
-            <Input
-              id="max-output"
-              :model-value="outputText"
-              placeholder="使用提供商默认值"
-              @update:model-value="(value) => onOutputText(String(value))"
-            />
-            <div class="flex gap-3 text-xs text-muted-foreground">
-              <button
-                v-for="preset in OUTPUT_PRESETS"
-                :key="preset.label"
-                type="button"
-                class="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
-                :class="maxOutput === preset.value && 'bg-muted font-medium text-foreground'"
-                @click="pick('output', preset)"
-              >
-                {{ preset.label }}
-              </button>
-            </div>
-          </div>
-        </div>
-        </template>
-
-        <div class="flex justify-end border-t pt-4">
-          <Button size="sm" class="rounded-lg" :disabled="saving || !model.trim()" @click="save">
-            保存
+          <Button type="button" variant="outline" :disabled="testing" @click="testConnection">
+            <LoaderCircleIcon v-if="testing" class="animate-spin" />
+            测试连接
           </Button>
         </div>
-      </div>
-      <p v-else class="text-sm text-muted-foreground">加载中…</p>
-  </div>
+      </SettingRow>
+      <SettingRow :control="currentProvider?.models.length ? 'model-name' : 'model-id'" label="模型" :hint="capabilityText">
+        <Select
+          v-if="currentProvider?.models.length"
+          :model-value="modelChoice"
+          :disabled="saving"
+          @update:model-value="(value) => onModelChoice(String(value))"
+        >
+          <SelectTrigger id="model-name" class="w-full"><SelectValue placeholder="选择模型" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem v-for="item in currentProvider.models" :key="item.id" :value="item.id">{{ item.label }}</SelectItem>
+            <SelectItem :value="OTHER_MODEL">其他模型…</SelectItem>
+          </SelectContent>
+        </Select>
+        <Input
+          v-if="!currentProvider?.models.length || modelChoice === OTHER_MODEL"
+          id="model-id"
+          v-model="model"
+          aria-label="模型 ID"
+          placeholder="输入模型 ID，例如 gpt-4.1"
+          maxlength="128"
+          autocomplete="off"
+          required
+        />
+      </SettingRow>
+    </fieldset>
+
+    <template v-if="showAdvanced">
+      <h2 class="text-sm font-medium">高级配置</h2>
+      <fieldset :disabled="saving" class="min-w-0 divide-y rounded-xl border">
+        <SettingRow v-for="item in checks" :key="item.key" :control="item.key" :label="item.label" :hint="item.hint">
+          <div class="flex sm:justify-end">
+            <Switch :id="item.key" :model-value="item.get()" @update:model-value="(value) => item.set(value === true)" />
+          </div>
+        </SettingRow>
+        <SettingRow control="max-input" label="输入上限" hint="单次请求的最大输入 Token 数。">
+          <Input
+            id="max-input"
+            :model-value="inputText"
+            placeholder="使用供应商默认值"
+            @update:model-value="(value) => onInputText(String(value))"
+          />
+          <div class="flex flex-wrap gap-1">
+            <Button
+              v-for="preset in INPUT_PRESETS"
+              :key="preset.label"
+              type="button"
+              size="xs"
+              :variant="maxInput === preset.value ? 'secondary' : 'ghost'"
+              :aria-pressed="maxInput === preset.value"
+              @click="pick('input', preset)"
+            >
+              {{ preset.label }}
+            </Button>
+          </div>
+        </SettingRow>
+        <SettingRow control="max-output" label="输出上限" hint="单次请求的最大输出 Token 数。">
+          <Input
+            id="max-output"
+            :model-value="outputText"
+            placeholder="使用供应商默认值"
+            @update:model-value="(value) => onOutputText(String(value))"
+          />
+          <div class="flex flex-wrap gap-1">
+            <Button
+              v-for="preset in OUTPUT_PRESETS"
+              :key="preset.label"
+              type="button"
+              size="xs"
+              :variant="maxOutput === preset.value ? 'secondary' : 'ghost'"
+              :aria-pressed="maxOutput === preset.value"
+              @click="pick('output', preset)"
+            >
+              {{ preset.label }}
+            </Button>
+          </div>
+        </SettingRow>
+      </fieldset>
+    </template>
+  </form>
 </template>
