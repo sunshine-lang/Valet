@@ -66,7 +66,7 @@ const props = withDefaults(
   },
 )
 const emit = defineEmits<{
-  submit: [text: string, files: File[], skills: string[]]
+  submit: []
   stop: []
   'update:model': [model: string]
   'update:effort': [effort: Effort]
@@ -238,18 +238,12 @@ function submit() {
     if (selected) chooseSkill(selected, true)
     return
   }
-  const typed = text.value.trim()
   if (!props.allowImages && pending.value.some(item => item.file.type.startsWith('image/'))) {
     toast.error('当前模型不支持图片，请更换模型或移除图片后再发送')
     return
   }
-  const skills = selectedSkills.value.map((skill) => skill.name)
-  const files = pending.value.map((item) => item.file)
-  pending.value = []
-  selectedSkills.value = []
   attachOpen.value = false
-  emit('submit', typed, files, skills)
-  text.value = ''
+  emit('submit')
 }
 
 watch(slashQuery, (query) => {

@@ -449,8 +449,15 @@ export const useChatStore = defineStore('chat', () => {
     const permission = permissionMode.value
     permissionChoices.value.delete(sessionId.value)
     if (!sessionId.value) {
-      sessionId.value = crypto.randomUUID()
-      creating.add(sessionId.value)
+      const sid = crypto.randomUUID()
+      // 在路由切换前保留输入框持有的对象。下一次回首页才分配新的临时草稿。
+      const current = composerDrafts.value.get(null)
+      if (current) {
+        composerDrafts.value.set(sid, current)
+        composerDrafts.value.delete(null)
+      }
+      creating.add(sid)
+      sessionId.value = sid
     }
     const sid = sessionId.value
     outbox.value.push({
@@ -458,6 +465,18 @@ export const useChatStore = defineStore('chat', () => {
       permission, target: activeRunId.value, state: 'waiting',
     })
     return sendNext(sid)
+  }
+
+  function sendDraft(input: ComposerDraft) {
+    if (composerDrafts.value.get(sessionId.value) !== input) return
+    const text = input.text.trim()
+    if (!text && !input.files.length && !input.skills.length) return
+    const sending = send(text, input.files.map(item => item.file), input.skills.map(skill => skill.name))
+    // 已进入发送队列。清空的是本次提交的编辑版本，不等回执再操作输入框。
+    input.text = ''
+    input.files = []
+    input.skills = []
+    return sending
   }
 
   async function retry(item: Outgoing) {
@@ -595,6 +614,7 @@ export const useChatStore = defineStore('chat', () => {
     retry,
     dismiss,
     forgetSession,
+    sendDraft,
     send,
     confirm,
     answerOnly,
