@@ -7,8 +7,8 @@ import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
 import type { JsonSchema, ToolInfo } from '@/lib/types'
 
-const props = defineProps<{ enabled: string[]; saving: boolean }>()
-const emit = defineEmits<{ change: [tools: string[]] }>()
+defineProps<{ enabled: string[]; saving: boolean }>()
+defineEmits<{ change: [name: string, enabled: boolean] }>()
 const tools = ref<ToolInfo[]>([])
 const loading = ref(true)
 const loadFailed = ref(false)
@@ -26,13 +26,6 @@ async function load() {
 }
 
 onMounted(load)
-
-function toggle(name: string, on: boolean) {
-  const enabled = new Set(props.enabled)
-  if (on) enabled.add(name)
-  else enabled.delete(name)
-  emit('change', tools.value.map((tool) => tool.name).filter((id) => enabled.has(id)))
-}
 
 function typeOf(p: JsonSchema & { enum?: unknown[] }) {
   if (p.enum) return p.enum.map((v) => JSON.stringify(v)).join(' | ')
@@ -55,7 +48,7 @@ function constraints(p: Record<string, unknown>) {
     <div>
       <h2 class="text-sm font-medium">可用工具</h2>
       <p class="mt-1 text-xs leading-5 text-muted-foreground">
-        开关即时生效。文件工具可访问项目目录，项目外访问由权限设置控制。
+        切换后自动保存，下一轮运行生效。项目外访问仍受会话权限限制。
       </p>
     </div>
     <p v-if="loading" role="status" class="text-sm text-muted-foreground">加载中…</p>
@@ -75,7 +68,7 @@ function constraints(p: Record<string, unknown>) {
             :aria-label="tool.name"
             :model-value="enabled.includes(tool.name)"
             :disabled="saving"
-            @update:model-value="(on) => toggle(tool.name, on === true)"
+            @update:model-value="(on) => $emit('change', tool.name, on === true)"
           />
         </div>
         <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">

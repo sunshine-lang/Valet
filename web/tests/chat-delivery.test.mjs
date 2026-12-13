@@ -456,3 +456,233 @@ test('取消连点只发一次，收到终态后重新核对待处理状态', as
   assert.equal(lists, 1)
   assert.equal(chat.pendingInputs[0].awaiting_response, true)
 })
+
+test('权限选择跟随会话，临时对话独立，切换和删除不会串用', async () => {
+  const chat = store({
+    async getSession(id) {
+      return detail({ session: { id, permission_mode: id === 'A' ? 'ask' : 'assist' } })
+    },
+  })
+  chat.permissionMode = 'ask'
+  await chat.open('A')
+  assert.equal(chat.permissionMode, 'ask')
+  await chat.open('B')
+  assert.equal(chat.permissionMode, 'assist')
+  chat.permissionMode = 'full'
+  await chat.open('A')
+  assert.equal(chat.permissionMode, 'ask')
+  chat.reset()
+  assert.equal(chat.permissionMode, 'ask')
+  await chat.open('B')
+  assert.equal(chat.permissionMode, 'full')
+  chat.forgetSession('B')
+  await chat.open('B')
+  assert.equal(chat.permissionMode, 'assist')
+})
+
+test('首发沿用临时选择，切到新对话重置权限，旧回执不能影响新选择', async () => {
+  const created = defer()
+  const sent = []
+  const chat = store({
+    async createSession(id) { await created.promise; return { id } },
+    async sendMessage(id, text, files, skills, mode, emit) {
+      sent.push([id, mode])
+      const running = { ...run, session_id: id }
+      emit({ event: 'run.started', data: { run: running, user_message: user } })
+      emit({ event: 'run.finished', data: { ...running, status: 'completed' } })
+    },
+    async getSession(id) {
+      return detail({ session: { id, permission_mode: 'full' } })
+    },
+  })
+  chat.permissionMode = 'full'
+  const first = chat.send('首发')
+  const firstId = chat.sessionId
+  assert.equal(chat.permissionMode, 'full')
+  chat.reset()
+  assert.equal(chat.permissionMode, 'assist')
+  chat.permissionMode = 'ask'
+  created.resolve()
+  await first
+  assert.deepEqual(sent, [[firstId, 'full']])
+  assert.equal(chat.permissionMode, 'ask')
+  await chat.open(firstId)
+  assert.equal(chat.permissionMode, 'full')
+})
+
+test('活动轮只能收紧权限，保留模型快照，下一轮可重新选择', async () => {
+  const snapshot = { provider: 'custom', model: 'first-model', thinking_effort: 'low' }
+  const started = defer(), finish = defer(), permissions = []
+  const chat = store({
+    async sendMessage(sid, text, files, skills, mode, emit, id, target) {
+      permissions.push([mode, target])
+      if (target) {
+        emit({ event: 'input.received', data: receipt(id, 'submitted', {
+          user_message: { ...user, id: 'u2', seq: 2, client_message_id: id },
+        }) })
+        return
+      }
+      emit({ event: 'run.started', data: { run: { ...run, config_snapshot: snapshot }, user_message: user } })
+      started.resolve()
+      await finish.promise
+      emit({ event: 'run.finished', data: { ...run, status: 'completed', config_snapshot: null } })
+    },
+  })
+  chat.sessionId = 's'
+  const first = chat.send('进行中')
+  await started.promise
+  assert.equal(chat.permissionLimit, 'assist')
+  chat.permissionMode = 'full'
+  assert.equal(chat.permissionMode, 'assist')
+  chat.permissionMode = 'ask'
+  await chat.send('更严格')
+  assert.deepEqual(permissions, [['assist', null], ['ask', run.id]])
+  assert.equal(chat.permissionLimit, 'ask')
+  finish.resolve()
+  await first
+  assert.deepEqual(chat.runsById[run.id].config_snapshot, snapshot)
+  assert.equal(chat.permissionMode, 'ask')
+  assert.equal(chat.permissionLimit, 'full')
+  chat.permissionMode = 'full'
+  assert.equal(chat.permissionMode, 'full')
+})
+
+test('恢复已收输入后按服务端实际权限更新，下一条不会自动恢复高权限', async () => {
+  const prior = receipt('prior')
+  let resumed = false
+  const chat = store({
+    async getSession(id) {
+      return detail({ session: { id, permission_mode: resumed ? 'ask' : 'full' } })
+    },
+    async continueInput(sid, id, emit) {
+      resumed = true
+      emit({ event: 'run.started', data: { run, user_message: { ...user, client_message_id: id } } })
+      emit({ event: 'run.finished', data: { ...run, status: 'completed' } })
+    },
+  })
+  await chat.open('s')
+  assert.equal(chat.permissionMode, 'full')
+  await chat.resolveInput(prior, 'continue')
+  assert.equal(chat.permissionMode, 'ask')
+  assert.equal(chat.messages[0].id, user.id)
+})
+
+test('恢复时迟到的权限响应不能覆盖其他会话或正在编辑的选择', async () => {
+  const waiting = defer(), late = defer()
+  let first = true
+  const chat = store({
+    async getSession(id) {
+      if (id === 's' && first) {
+        first = false
+        waiting.resolve()
+        return late.promise
+      }
+      return detail({ session: { id, permission_mode: id === 's' ? 'ask' : 'assist' } })
+    },
+    async continueInput(sid, id, emit) {
+      emit({ event: 'run.started', data: { run, user_message: { ...user, client_message_id: id } } })
+      emit({ event: 'run.finished', data: { ...run, status: 'completed' } })
+    },
+  })
+  chat.sessionId = 's'
+  chat.permissionMode = 'full'
+  const resuming = chat.resolveInput(receipt('prior'), 'continue')
+  await waiting.promise
+  await chat.open('B')
+  chat.permissionMode = 'ask'
+  late.resolve(detail({ session: { id: 's', permission_mode: 'full' } }))
+  await resuming
+  assert.equal(chat.sessionId, 'B')
+  assert.equal(chat.sessionPermission, 'assist')
+  assert.equal(chat.permissionMode, 'ask')
+  await chat.open('s')
+  assert.equal(chat.permissionMode, 'ask')
+})
+
+test('恢复时未能确认权限会等待重新同步，不静默沿用临时的完全访问权限', async () => {
+  let checks = 0
+  const chat = store({
+    async getSession(id) {
+      if (!checks++) throw new TypeError('offline')
+      return detail({ session: { id, permission_mode: 'ask' } })
+    },
+    async continueInput(sid, id, emit) {
+      emit({ event: 'run.started', data: { run, user_message: { ...user, client_message_id: id } } })
+      emit({ event: 'run.finished', data: { ...run, status: 'completed' } })
+    },
+  })
+  chat.sessionId = 's'
+  chat.permissionMode = 'full'
+  await chat.resolveInput(receipt('prior'), 'continue')
+  assert.equal(chat.syncFailed, true)
+  await chat.open('s')
+  assert.equal(chat.syncFailed, false)
+  assert.equal(chat.permissionMode, 'ask')
+})
+
+test('切回会话时收件确认先到，随后加载的旧详情不能恢复更高权限', async () => {
+  const stale = defer(), sendNow = defer(), acknowledged = defer(), finish = defer()
+  const sent = []
+  let seen = false
+  const chat = store({
+    async getSession(id) {
+      if (id === 's' && seen) return stale.promise
+      if (id === 's') seen = true
+      return detail({ session: { id, permission_mode: 'full' } })
+    },
+    async sendMessage(sid, text, files, skills, permission, emit, id) {
+      sent.push(permission)
+      await sendNow.promise
+      emit({ event: 'run.started', data: { run, user_message: { ...user, client_message_id: id } } })
+      acknowledged.resolve()
+      await finish.promise
+      emit({ event: 'run.finished', data: { ...run, status: 'completed' } })
+    },
+  })
+  await chat.open('s')
+  chat.permissionMode = 'ask'
+  const sending = chat.send('仅按询问模式执行')
+  await chat.open('other')
+  const reopening = chat.open('s')
+  sendNow.resolve()
+  await acknowledged.promise
+  stale.resolve(detail({ session: { id: 's', permission_mode: 'full' } }))
+  await reopening
+  assert.equal(chat.permissionLimit, 'ask')
+  assert.equal(chat.permissionMode, 'ask')
+  assert.deepEqual(chat.messages.map(message => message.id), [user.id])
+  finish.resolve()
+  await sending
+  await chat.send('下一轮')
+  assert.deepEqual(sent, ['ask', 'ask'])
+})
+
+test('历史消息已确认收件而会话权限字段仍旧时，不能放宽已发送的限制', async () => {
+  const submitted = defer(), failed = defer()
+  let id
+  const chat = store({
+    async sendMessage(sid, text, files, skills, mode, emit, clientId) {
+      id = clientId
+      submitted.resolve()
+      await failed.promise
+      throw new TypeError('丢失回执')
+    },
+    async getSession(sid) {
+      return detail({
+        session: { id: sid, permission_mode: 'full' },
+        messages: [{ ...user, client_message_id: id }], runs: [run],
+      })
+    },
+  })
+  chat.sessionId = 's'
+  chat.permissionMode = 'ask'
+  const sending = chat.send('先询问')
+  await submitted.promise
+  chat.reset()
+  await chat.open('s')
+  failed.resolve()
+  await sending
+  assert.equal(chat.outgoing.length, 0)
+  assert.equal(chat.permissionMode, 'ask')
+  assert.equal(chat.permissionLimit, 'ask')
+})

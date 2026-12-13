@@ -188,10 +188,13 @@ export const api = {
     api_key: string
     model: string
     thinking: boolean
-  }) =>
+    thinking_effort: AgentConfig['thinking_effort']
+    custom_protocol: boolean
+  }, signal?: AbortSignal) =>
     request<{ ok: boolean }>('/api/model-config/test', {
       method: 'POST',
       body: JSON.stringify(body),
+      signal,
     }),
   listTools: () => request<ToolInfo[]>('/api/tools'),
   listProviders: () => request<ProviderInfo[]>('/api/providers'),

@@ -7,6 +7,7 @@ import TraceTimeline from '@/components/TraceTimeline.vue'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { formatTime } from '@/lib/format'
+import { effortLabel } from '@/lib/modelConfig'
 import { useTraceStore } from '@/stores/traces'
 
 const route = useRoute()
@@ -61,6 +62,8 @@ watch(
         <p class="mt-1 text-xs text-muted-foreground">这次运行开始时生效的配置，不含 API Key</p>
         <dl class="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-3">
           <div><dt class="text-xs text-muted-foreground">模型</dt><dd class="font-mono">{{ snapshot.model }}</dd></div>
+          <div><dt class="text-xs text-muted-foreground">供应商</dt><dd>{{ snapshot.provider || '未知' }}</dd></div>
+          <div><dt class="text-xs text-muted-foreground">思考强度</dt><dd>{{ effortLabel(snapshot.thinking_effort) }}</dd></div>
           <div><dt class="text-xs text-muted-foreground">温度</dt><dd class="font-mono">{{ snapshot.temperature }}</dd></div>
           <div><dt class="text-xs text-muted-foreground">最大步数</dt><dd class="font-mono">{{ snapshot.max_steps }}</dd></div>
           <div><dt class="text-xs text-muted-foreground">运行上限</dt><dd class="font-mono">{{ snapshot.run_timeout_s }} 秒</dd></div>

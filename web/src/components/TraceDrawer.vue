@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Spinner } from '@/components/ui/spinner'
 import { formatTime } from '@/lib/format'
+import { effortLabel } from '@/lib/modelConfig'
 import { useTraceStore } from '@/stores/traces'
 
 const props = defineProps<{ runId: string | null; liveRunId: string | null }>()
@@ -38,6 +39,10 @@ watch([open, () => props.runId], load, { immediate: true })
         <SheetDescription class="flex flex-wrap items-center gap-x-2 text-xs">
           <span v-if="runId" class="font-mono">{{ runId.slice(0, 8) }}</span>
           <span v-if="trace" class="tabular-nums">{{ formatTime(trace.run.started_at) }}</span>
+          <span v-if="trace?.run.config_snapshot" class="order-last w-full wrap-anywhere">
+            {{ trace.run.config_snapshot.provider || '未知供应商' }} / {{ trace.run.config_snapshot.model || '未知模型' }}
+            · 思考强度{{ effortLabel(trace.run.config_snapshot.thinking_effort) }}
+          </span>
           <span v-if="!runId">发一条消息后，这里会实时显示每一步。</span>
           <Button v-else variant="link" size="sm" class="ml-auto" as-child>
             <RouterLink :to="`/settings/runs/${runId}`">

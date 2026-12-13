@@ -8,21 +8,23 @@ import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import ContextMeter from '@/components/ContextMeter.vue'
 import FileName from '@/components/FileName.vue'
+import ModelPicker from '@/components/ModelPicker.vue'
 import {
   Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentMedia, AttachmentTitle,
 } from '@/components/ui/attachment'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup,
-  DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup,
+  DropdownMenuRadioItem, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import {
   InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupTextarea,
 } from '@/components/ui/input-group'
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useDraftPreviews } from '@/composables/useDraftPreviews'
-import { useOpenSettings } from '@/composables/useSettings'
+import type { Effort } from '@/lib/modelConfig'
+import type { ProviderInfo } from '@/lib/types'
 import { composerState, type CatalogSkill, type DraftFile } from '@/lib/composerState'
 import { composerShortcut, composing, keys } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
@@ -35,8 +37,9 @@ const props = withDefaults(
     hero?: boolean
     placeholder?: string
     model?: string
-    models?: { id: string; label: string }[]
-    effort?: string
+    provider?: ProviderInfo
+    effort?: Effort
+    permissionLimit?: 'ask' | 'assist' | 'full'
     permission?: 'ask' | 'assist' | 'full'
     allowImages?: boolean
     skills?: CatalogSkill[]
@@ -54,7 +57,7 @@ const props = withDefaults(
     hero: false,
     placeholder: '发消息…',
     model: '',
-    models: () => [],
+    permissionLimit: 'full',
     effort: 'high',
     permission: 'assist',
     allowImages: false,
@@ -66,7 +69,7 @@ const emit = defineEmits<{
   submit: [text: string, files: File[], skills: string[]]
   stop: []
   'update:model': [model: string]
-  'update:effort': [effort: string]
+  'update:effort': [effort: Effort]
   'update:permission': [mode: 'ask' | 'assist' | 'full']
 }>()
 
@@ -74,7 +77,6 @@ const MAX_FILES = 4
 const MAX_BYTES = 8 * 1024 * 1024
 
 const router = useRouter()
-const openSettings = useOpenSettings()
 const pending = defineModel<DraftFile[]>('files', { required: true })
 const selectedSkills = defineModel<CatalogSkill[]>('selectedSkills', { required: true })
 const previews = useDraftPreviews(pending)
@@ -89,15 +91,7 @@ const text = defineModel<string>({ default: '' })
 const slashIndex = ref(0)
 const slashOpen = ref(false)
 const draftState = computed(() => composerState(text.value, pending.value.length, selectedSkills.value.length))
-const canSend = computed(() => !props.disabled && draftState.value.canSend)
-
-const efforts = [
-  { id: 'off', label: '关闭' },
-  { id: 'low', label: '低' },
-  { id: 'medium', label: '中' },
-  { id: 'high', label: '高' },
-  { id: 'max', label: '极高' },
-]
+const canSend = computed(() => !props.disabled && !props.configPending && draftState.value.canSend)
 
 const permissions = [
   {
@@ -136,20 +130,6 @@ const contextParts = computed(() => {
     { key: 'messages', label: '对话消息', tokens: base.messages, color: 'bg-foreground/35' },
     { key: 'skills', label: '技能', tokens: base.skills + selected, color: 'bg-foreground' },
   ]
-})
-
-const modelLabel = computed(
-  () => modelOptions.value.find((item) => item.id === props.model)?.label || props.model || '选择模型',
-)
-const shortModelLabel = computed(() => modelLabel.value.replace(/^DeepSeek (?=V\d)/, ''))
-const effortLabel = computed(() => efforts.find((item) => item.id === props.effort)?.label ?? '高')
-
-const modelOptions = computed(() => {
-  const options = props.models.map((item) => ({ id: item.id, label: item.label }))
-  if (props.model && !options.some((item) => item.id === props.model)) {
-    options.unshift({ id: props.model, label: props.model })
-  }
-  return options
 })
 
 const slashQuery = computed(() => text.value.startsWith(keys.skills) && !/\s/.test(text.value) ? text.value.slice(1) : null)
@@ -259,7 +239,7 @@ function submit() {
     return
   }
   const typed = text.value.trim()
-  if (!props.busy && !props.allowImages && pending.value.some(item => item.file.type.startsWith('image/'))) {
+  if (!props.allowImages && pending.value.some(item => item.file.type.startsWith('image/'))) {
     toast.error('当前模型不支持图片，请更换模型或移除图片后再发送')
     return
   }
@@ -452,9 +432,11 @@ defineExpose({ focus, draftState })
               </DropdownMenuTrigger>
               <DropdownMenuContent side="top" align="start" :collision-padding="12" class="w-72 max-w-[calc(100vw-1.5rem)]">
                 <DropdownMenuLabel>工具权限</DropdownMenuLabel>
+                <p v-if="permissionLimit !== 'full'" class="px-2 pb-2 text-xs text-muted-foreground">本轮只能收紧权限，下轮可重新选择。</p>
                 <DropdownMenuRadioGroup :model-value="permission">
                   <DropdownMenuRadioItem
-                    v-for="item in permissions"
+                    v-for="(item, index) in permissions"
+                    :disabled="index > permissions.findIndex(option => option.id === permissionLimit)"
                     :key="item.id"
                     :value="item.id"
                     @select="emit('update:permission', item.id)"
@@ -470,54 +452,10 @@ defineExpose({ focus, draftState })
             </DropdownMenu>
             <ContextMeter :limit="context.limit" :parts="contextParts" />
 
-            <DropdownMenu>
-              <DropdownMenuTrigger as-child>
-                <InputGroupButton
-                  size="sm"
-                  class="ml-auto h-8 min-w-0 shrink rounded-lg px-1 text-[12.5px] text-foreground @max-[426px]:text-xs"
-                  data-settings-trigger="model"
-                  :disabled="disabled || configPending"
-                  :aria-label="'选择模型，当前 ' + modelLabel"
-                  :title="modelLabel"
-                >
-                  <span class="truncate @max-[426px]:hidden">{{ modelLabel }}</span>
-                  <span class="truncate @min-[426px]:hidden">{{ shortModelLabel }}</span>
-                </InputGroupButton>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent side="top" align="end" :collision-padding="12" class="w-64 max-w-[calc(100vw-1.5rem)]">
-                <DropdownMenuLabel>模型</DropdownMenuLabel>
-                <DropdownMenuRadioGroup :model-value="model" @update:model-value="emit('update:model', String($event))">
-                  <DropdownMenuRadioItem v-for="item in modelOptions" :key="item.id" :value="item.id">
-                    <span class="min-w-0 break-all">{{ item.label }}</span>
-                  </DropdownMenuRadioItem>
-                </DropdownMenuRadioGroup>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem @select="openSettings('model')">
-                  <SettingsIcon />管理供应商
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <DropdownMenu>
-              <DropdownMenuTrigger as-child>
-                <InputGroupButton
-                  size="sm"
-                  class="mr-1 h-8 gap-1 rounded-lg px-1 text-[12.5px] font-normal @max-[426px]:text-xs"
-                  :disabled="disabled || configPending"
-                  :aria-label="'思考强度，当前 ' + effortLabel"
-                  title="思考强度"
-                >
-                  {{ effortLabel }}<ChevronDownIcon class="size-[13px] @max-[346px]:hidden" />
-                </InputGroupButton>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent side="top" align="end" :collision-padding="12" class="w-36">
-                <DropdownMenuLabel>思考强度</DropdownMenuLabel>
-                <DropdownMenuRadioGroup :model-value="effort" @update:model-value="emit('update:effort', String($event))">
-                  <DropdownMenuRadioItem v-for="item in efforts" :key="item.id" :value="item.id">
-                    {{ item.label }}
-                  </DropdownMenuRadioItem>
-                </DropdownMenuRadioGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <ModelPicker
+              :provider="provider" :model="model" :effort="effort" :disabled="disabled || configPending"
+              @model="emit('update:model', $event)" @effort="emit('update:effort', $event)"
+            />
 
             <InputGroupButton
               v-if="busy"

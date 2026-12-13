@@ -34,6 +34,7 @@ import { useOpenSettings } from '@/composables/useSettings'
 import { api, ApiError } from '@/lib/api'
 import { canSuggest } from '@/lib/composerState'
 import { formatCost, formatTokens, STOP_REASON_LABELS } from '@/lib/format'
+import { effortLabel } from '@/lib/modelConfig'
 import type { AgentConfig, Attachment, Message as ChatMessage, Run, ToolInfo, WriteReceipt } from '@/lib/types'
 import { useAgentConfigStore } from '@/stores/agentConfig'
 import { useChatStore } from '@/stores/chat'
@@ -49,11 +50,13 @@ const settings = useAgentConfigStore()
 const { config: agentConfig, saving: savingConfig, providers } = storeToRefs(settings)
 const tools = ref<ToolInfo[]>([])
 const catalogSkills = ref<{ name: string; title: string; description: string; source?: string; installed?: boolean }[]>([])
-const models = computed(() => {
-  const config = agentConfig.value
-  const unset = !config?.provider || (config.provider === 'custom' && !config.api_base)
-  const id = unset ? 'dashscope' : config?.provider
-  return providers.value.find((item) => item.id === id)?.models ?? []
+const provider = computed(() => providers.value.find(item => item.id === agentConfig.value?.provider))
+const activeConfig = computed(() => chat.activeRunId ? chat.runsById[chat.activeRunId]?.config_snapshot : null)
+const differentDefault = computed(() => {
+  const active = activeConfig.value
+  const next = agentConfig.value
+  return active && next && (active.provider !== next.provider || active.model !== next.model ||
+    active.thinking_effort !== next.thinking_effort)
 })
 const composer = ref<InstanceType<typeof Composer>>()
 const loadingOptions = ref(true)
@@ -101,7 +104,7 @@ function charsToTokens(text: string) {
 }
 
 const contextEstimate = computed(() => {
-  const config = agentConfig.value
+  const config = activeConfig.value ?? agentConfig.value
   const limit = config?.max_input_tokens && config.max_input_tokens > 0 ? config.max_input_tokens : 131_072
   const system = charsToTokens(
     [config?.system_prompt ?? '', config?.thinking_effort && config.thinking_effort !== 'off' ? '思考过程必须使用简体中文，不要用英文展开推理。' : ''].join('\n'),
@@ -166,7 +169,7 @@ watch(() => sessions.llmConfigured, (ready, previous) => {
 async function patchConfig(partial: Partial<AgentConfig>) {
   if (!agentConfig.value || savingConfig.value) return
   try {
-    await settings.save(partial)
+    await settings.save(partial, agentConfig.value)
   } catch (error) {
     toast.error(error instanceof ApiError ? error.message : '设置保存失败，请重试')
   }
@@ -507,6 +510,9 @@ function applySuggestion(prompt: string) {
         />
       </div>
       <p v-if="chat.outgoing.length" class="text-right text-xs text-muted-foreground">未确认的内容仅在本页保留，请勿刷新或关闭。</p>
+      <p v-if="differentDefault && activeConfig" role="status" class="text-xs leading-5 text-muted-foreground wrap-anywhere">
+        本轮继续使用 {{ activeConfig.provider }} / {{ activeConfig.model }}（思考强度{{ effortLabel(activeConfig.thinking_effort) }}）。新设置从下一轮生效。
+      </p>
       <Composer
         :key="sessionId ?? 'new'"
         v-if="!isEmpty || modelReady"
@@ -519,16 +525,17 @@ function applySuggestion(prompt: string) {
         :config-pending="savingConfig || !agentConfig"
         :disabled="!modelReady || chat.loading || !!chat.inputAction || chat.syncFailed"
         :model="agentConfig?.model"
-        :models="models"
+        :provider="provider"
         :effort="agentConfig?.thinking_effort"
-        :allow-images="agentConfig?.image_input === true"
+        :allow-images="(activeConfig ?? agentConfig)?.image_input === true"
         :skills="catalogSkills"
         :context="contextEstimate"
         :permission="chat.permissionMode"
+        :permission-limit="chat.permissionLimit"
         :placeholder="isEmpty ? `给 ${agentName} 发消息，输入 / 选择技能` : composerPlaceholder"
         @update:permission="chat.permissionMode = $event"
         @update:model="patchConfig({ model: $event })"
-        @update:effort="patchConfig({ thinking_effort: $event as AgentConfig['thinking_effort'] })"
+        @update:effort="patchConfig({ thinking_effort: $event })"
         @submit="submit"
         @stop="chat.cancel"
       />
