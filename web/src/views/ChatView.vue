@@ -81,7 +81,7 @@ const composerPlaceholder = computed(() => {
 
 const sessionId = computed(() => (route.params.id as string | undefined) ?? null)
 const input = ref(chat.draftFor(sessionId.value))
-const title = computed(() => sessions.sessions.find((s) => s.id === sessionId.value)?.title ?? '新对话')
+const title = computed(() => chat.recentSessions.find((s) => s.id === sessionId.value)?.title ?? '新对话')
 const isEmpty = computed(() => !sessionId.value && chat.messages.length === 0)
 const showSuggestions = computed(() =>
   isEmpty.value && modelReady.value && canSuggest(input.value.text, composer.value?.draftState),

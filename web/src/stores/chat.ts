@@ -2,8 +2,8 @@ import { acceptHMRUpdate, defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { api, ApiError } from '@/lib/api'
-import type { ComposerDraft } from '@/lib/composerState'
-import type { Attachment, InputReceipt, Message, MessageFeedback, PendingConfirmation, Run, StreamEvent, WorkspaceFile, WriteReceipt } from '@/lib/types'
+import { composerState, type ComposerDraft } from '@/lib/composerState'
+import type { Attachment, ChatSession, InputReceipt, Message, MessageFeedback, PendingConfirmation, Run, StreamEvent, WorkspaceFile, WriteReceipt } from '@/lib/types'
 import { useSessionsStore } from './sessions'
 import { useTraceStore } from './traces'
 
@@ -59,7 +59,7 @@ export const useChatStore = defineStore('chat', () => {
   const outgoing = computed(() => outbox.value.filter(item => item.sid === sessionId.value))
   const pendingInputs = ref<InputReceipt[]>([])
   const inputAction = ref<string | null>(null)
-  const creating = new Set<string>()
+  const creating = ref(new Map<string, string>()) // 尚未确认创建的会话 ID → 首发时间
   const streams = ref(new Set<string>())
   const isStreaming = (runId: string) => streams.value.has(runId)
   let revision = 0
@@ -69,6 +69,38 @@ export const useChatStore = defineStore('chat', () => {
 
   const traces = useTraceStore()
   const sessionsStore = useSessionsStore()
+
+  function hasDraft(id: string | null) {
+    const draft = composerDrafts.value.get(id)
+    return !!draft && composerState(draft.text, draft.files.length, draft.skills.length).hasDraft
+  }
+
+  // 标题只取已经点击发送的内容，移除本地副本后不再保留原文。
+  const recentSessions = computed(() => {
+    const local: ChatSession[] = []
+    for (const [id, time] of creating.value) {
+      const first = outbox.value.find(row => row.sid === id)
+      if (!first && !hasDraft(id)) continue
+      const title = (first?.text || first?.files[0]?.name || '新对话').replace(/\n/g, ' ').slice(0, 40)
+      local.push({ id, title, created_at: time, updated_at: time })
+    }
+    if (!local.length) return sessionsStore.sessions
+    // 创建可能已落库但回执尚未到达，同一编号只保留一行。
+    const ids = new Set(local.map(row => row.id))
+    return [...local.reverse(), ...sessionsStore.sessions.filter(row => !ids.has(row.id))]
+  })
+
+  function isCreating(id: string) {
+    return creating.value.has(id) && outbox.value.some(item => item.sid === id && item.state === 'sending')
+  }
+
+  function sessionLabel(id: string | null) {
+    const item = outbox.value.find(row => row.sid === id)
+    if (item?.state === 'failed') return '待重试'
+    if (item?.state === 'unknown') return '待核对'
+    if (id && isCreating(id)) return '创建中'
+    return hasDraft(id) ? '草稿' : ''
+  }
 
   const busy = computed(() => activeRunId.value !== null)
   // 上次已生效的权限、待发输入和用户刚选的下一次权限有各自的生命周期。
@@ -209,6 +241,8 @@ export const useChatStore = defineStore('chat', () => {
     }
     reset()
     sessionId.value = id
+    // 首发尚未拿到建会话回执，本页已有完整的发送条目和草稿。此时查详情会误报 404。
+    if (creating.value.has(id)) return
     void refreshOutputs(id)
     loading.value = true
     // 切回会话时，先装入历史，再按到达顺序合并仍在传输的事件。
@@ -430,18 +464,22 @@ export const useChatStore = defineStore('chat', () => {
     item.state = 'sending'
     item.target ??= target
     try {
-      if (creating.has(sid)) {
-        await api.createSession(sid)
-        creating.delete(sid)
-        sessionsStore.refresh()
+      if (creating.value.has(sid)) {
+        const created = await api.createSession(sid)
+        if (!outbox.value.includes(item)) return
+        creating.value.delete(sid)
+        void sessionsStore.refresh(created)
       }
       const files = await Promise.all(item.files.map(f => fileToAttachment(f, sid)))
+      // 切走后仍可发往原会话，已删除或已核实收件的条目不能再发。
+      if (!outbox.value.includes(item)) return
       await consume(sid, emit => api.sendMessage(
         sid, item.text, files, item.skills, item.permission, emit, item.id, item.target,
       ), item)
     } catch (error) {
       item.state = 'failed'
-      item.error = error instanceof ApiError ? error.message : '创建会话或读取附件失败，原内容已保留'
+      item.error = creating.value.has(sid) ? '创建对话失败，原内容已保留' :
+        error instanceof ApiError ? error.message : '读取附件失败，原内容已保留'
     }
   }
 
@@ -456,7 +494,7 @@ export const useChatStore = defineStore('chat', () => {
         composerDrafts.value.set(sid, current)
         composerDrafts.value.delete(null)
       }
-      creating.add(sid)
+      creating.value.set(sid, new Date().toISOString())
       sessionId.value = sid
     }
     const sid = sessionId.value
@@ -495,7 +533,7 @@ export const useChatStore = defineStore('chat', () => {
     resuming.delete(sid)
     permissionChoices.value.delete(sid)
     composerDrafts.value.delete(sid)
-    creating.delete(sid)
+    creating.value.delete(sid)
     outbox.value = outbox.value.filter(item => item.sid !== sid)
     if (sessionId.value === sid) reset()
   }
@@ -591,6 +629,10 @@ export const useChatStore = defineStore('chat', () => {
     runs,
     runsById,
     composerDrafts,
+    creating,
+    recentSessions,
+    isCreating,
+    sessionLabel,
     focusNewChat,
     draftFor,
     pending,
