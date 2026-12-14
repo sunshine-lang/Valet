@@ -33,6 +33,8 @@ async function copyCode(event: MouseEvent) {
 <style scoped>
 .markdown-body {
   min-width: 0;
+  font-size: 14.5px;
+  line-height: 1.7;
   overflow-wrap: anywhere;
 }
 .markdown-body :deep(> * + *) {

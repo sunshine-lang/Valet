@@ -5,6 +5,7 @@ import { createPinia, defineStore, setActivePinia } from 'pinia'
 import { reactive } from 'vue'
 import ts from 'typescript'
 import * as format from '../src/lib/format.ts'
+import { groupMessages, stepSummary } from '../src/lib/chatTurns.ts'
 
 const source = await readFile(new URL('../src/stores/traces.ts', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source.replace(/^import .*$/gm, ''), { compilerOptions: {
@@ -69,4 +70,27 @@ test('缺失单价、部分调用缺费用和无用量时不显示确定的零�
   assert.equal(format.formatRunCost(null), '费用未知')
   assert.equal(format.formatRunCost(0.02, [{ ...step, cost_cny: null }]), '费用未知')
   assert.equal(format.formatRunCost(0.02, [{ ...step, cost_cny: 0.02 }, { type: 'tool_call', cost_cny: null }]), '¥0.0200')
+})
+
+test('摘要只使用真实路径、工具请求或已返回正文，不把请求当作成功结果', () => {
+  const call = { ...step, name: 'Model', input: { messages: [{ role: 'user' }] }, output: { tool_calls: [{ name: 'read_file' }] } }
+  assert.deepEqual(stepSummary(call).map(s => s.text), ['Model', '1 条消息', 'read_file'])
+  const tool = { type: 'tool_call', name: 'read_file', input: { path: '评审.md' } }
+  assert.deepEqual(stepSummary(tool), [{ label: '路径', text: '评审.md' }])
+  const result = stepSummary({ ...tool, output: { content: '日期'.repeat(400) } })
+  assert.match(result[1].text, /节选/)
+})
+
+test('模型有最终回复但工具失败时保留异常提示，其他轮次不受影响', () => {
+  const runs = { a: { id: 'a', status: 'completed' }, b: { id: 'b', status: 'completed' } }
+  const result = groupMessages([
+    { role: 'user', id: 'first', run_id: 'a' },
+    { role: 'tool', run_id: 'a', content: '{"error":"tool_error","message":"文件不存在"}' },
+    { role: 'assistant', run_id: 'a', content: '未找到文件' },
+    { role: 'user', id: 'second', run_id: 'b' },
+    { role: 'tool', run_id: 'b', content: '{"content":"正常"}' },
+  ], runs)
+  assert.equal(result[0].toolWarning, '工具失败')
+  assert.equal(result[1].toolWarning, undefined)
+  assert.equal(result[0].run.status, 'completed')
 })

@@ -14,11 +14,12 @@ import {
   TraceLine,
   TraceTitle,
 } from '@/components/ui/trace'
-import { formatCost, formatDuration, formatTokens, STOP_REASON_LABELS } from '@/lib/format'
+import { formatRunCost, formatDuration, formatTokens, STOP_REASON_LABELS } from '@/lib/format'
+import { stepSummary } from '@/lib/chatTurns'
 import type { Step } from '@/lib/types'
 import type { RunTrace } from '@/stores/traces'
 
-const props = defineProps<{ trace: RunTrace }>()
+const props = defineProps<{ trace: RunTrace; compact?: boolean }>()
 
 const TYPE_META = {
   llm_call: { label: '模型调用', icon: SparklesIcon, bar: 'bg-chart-2' },
@@ -35,6 +36,12 @@ const GUARDRAIL_LABELS: Record<string, string> = {
 }
 
 const run = computed(() => props.trace.run)
+const incompleteSteps = computed(() => props.trace.steps.filter(step =>
+  ['error', 'blocked', 'timeout', 'rejected', 'cancelled'].includes(step.status),
+).length)
+const summaries = computed(() => new Map(
+  props.compact ? props.trace.steps.map(step => [step.id, stepSummary(step)] as const) : [],
+))
 const live = computed(() => run.value.status === 'running' || run.value.status === 'awaiting_confirmation')
 const now = ref(Date.now())
 
@@ -72,6 +79,16 @@ function bar(step: Step) {
 
 function title(step: Step) {
   if (step.type === 'guardrail') return GUARDRAIL_LABELS[step.name] ?? step.name
+  if (props.compact) {
+    if (step.type === 'llm_call') return '模型调用'
+    const path = (step.input as { path?: unknown } | null)?.path
+    if (typeof path === 'string') {
+      const file = path.split(/[\\/]/).at(-1) || path
+      if (step.name === 'read_file') return '读取 ' + file
+      if (step.name === 'write_file') return '写入 ' + file
+      if (step.name === 'str_replace') return '编辑 ' + file
+    }
+  }
   return step.name
 }
 
@@ -80,30 +97,35 @@ const stats = computed(() => [
   { label: '模型调用', value: String(run.value.llm_calls) },
   { label: '工具调用', value: String(run.value.tool_calls) },
   { label: 'Token 入 / 出', value: `${formatTokens(run.value.input_tokens)} / ${formatTokens(run.value.output_tokens)}` },
-  { label: '费用估算', value: formatCost(run.value.cost_cny) },
+  { label: '费用估算', value: formatRunCost(run.value.cost_cny, props.trace.steps) },
 ])
 </script>
 
 <template>
-  <div class="@container/trace min-w-0 space-y-5 wrap-anywhere">
+  <div class="@container/trace flex min-w-0 flex-col gap-4 wrap-anywhere">
     <div class="flex flex-wrap items-center gap-2">
-      <StatusBadge :status="run.status" />
-      <span v-if="run.stop_reason" class="text-xs text-muted-foreground">
-        {{ STOP_REASON_LABELS[run.stop_reason] ?? run.stop_reason }}
+      <span v-if="run.status === 'completed' && incompleteSteps" class="text-xs text-(--workspace-warning)">
+        运行已结束，{{ incompleteSteps }} 个步骤未成功
       </span>
+      <template v-else>
+        <StatusBadge :status="run.status" />
+        <span v-if="run.stop_reason && run.stop_reason !== 'final_answer'" class="text-xs text-muted-foreground">
+          {{ STOP_REASON_LABELS[run.stop_reason] ?? run.stop_reason }}
+        </span>
+      </template>
       <span v-if="run.error" class="basis-full text-sm text-destructive">{{ run.error }}</span>
     </div>
 
-    <dl class="grid grid-cols-2 gap-4 border-b pb-5 @lg/trace:grid-cols-[1fr_1fr_1fr_1.5fr_1fr]">
-      <div v-for="stat in stats" :key="stat.label" class="space-y-1">
+    <dl :class="compact ? 'order-last grid gap-2 border-t pt-4' : 'grid grid-cols-2 gap-4 border-b pb-5 @lg/trace:grid-cols-[1fr_1fr_1fr_1.5fr_1fr]'">
+      <div v-for="stat in stats" :key="stat.label" :class="compact ? 'flex items-baseline justify-between gap-3' : 'space-y-1'">
         <dt class="text-xs text-muted-foreground">{{ stat.label }}</dt>
         <dd class="text-sm font-medium tabular-nums">{{ stat.value }}</dd>
       </div>
     </dl>
 
-    <Trace v-if="trace.steps.length" class="gap-5" role="list" aria-label="运行步骤">
-      <TraceCollapsible v-for="step in trace.steps" :key="step.id" role="listitem">
-        <TraceCollapsibleTrigger class="w-full">
+    <Trace v-if="trace.steps.length" :class="compact ? 'gap-1 border-t pt-3' : 'gap-5'" role="list" aria-label="运行步骤">
+      <TraceCollapsible v-for="step in trace.steps" :key="step.id" :data-step-id="step.id" role="listitem">
+        <TraceCollapsibleTrigger class="w-full" :class="compact && 'rounded-lg px-2 py-2.5 hover:bg-muted aria-expanded:bg-muted'">
           <span class="min-w-0 flex-1 space-y-2">
             <TraceLine class="w-full" :status="step.status === 'running' ? 'running' : undefined">
               <TraceIcon><component :is="TYPE_META[step.type].icon" /></TraceIcon>
@@ -111,13 +133,13 @@ const stats = computed(() => [
               <StatusBadge :status="step.status" />
               <TraceDescription class="text-xs text-muted-foreground">{{ formatDuration(stepDuration(step)) }}</TraceDescription>
             </TraceLine>
-            <span class="ml-6 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span v-if="!compact" class="ml-6 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
               <span>{{ TYPE_META[step.type].label }}</span>
               <span v-if="step.input_tokens != null" class="tabular-nums">
                 {{ formatTokens(step.input_tokens) }} → {{ formatTokens(step.output_tokens) }} tokens
               </span>
             </span>
-            <span class="relative ml-6 block h-1 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+            <span v-if="!compact" class="relative ml-6 block h-1 overflow-hidden rounded-full bg-muted" aria-hidden="true">
               <span
                 class="absolute inset-y-0 rounded-full"
                 :class="[TYPE_META[step.type].bar, { 'motion-safe:animate-pulse': step.status === 'running' }]"
@@ -126,14 +148,23 @@ const stats = computed(() => [
             </span>
           </span>
         </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent class="space-y-3 text-foreground">
+        <TraceCollapsibleContent class="space-y-3 text-foreground" :class="compact && 'py-2'">
           <p v-if="step.error" class="text-sm text-destructive">{{ step.error }}</p>
-          <Tabs default-value="input">
+          <Tabs :default-value="summaries.get(step.id)?.length ? 'summary' : 'input'">
             <TabsList aria-label="步骤数据">
+              <TabsTrigger v-if="summaries.get(step.id)?.length" value="summary">摘要</TabsTrigger>
               <TabsTrigger value="input">输入</TabsTrigger>
               <TabsTrigger value="output">输出</TabsTrigger>
               <TabsTrigger value="attributes">属性</TabsTrigger>
             </TabsList>
+            <TabsContent v-if="summaries.get(step.id)?.length" value="summary">
+              <dl class="grid gap-3 rounded-xl border px-3.5 py-3 text-[13px] leading-relaxed">
+                <div v-for="line in summaries.get(step.id)" :key="line.label" class="min-w-0">
+                  <dt class="mb-1 text-xs text-muted-foreground">{{ line.label }}</dt>
+                  <dd class="whitespace-pre-wrap wrap-anywhere">{{ line.text }}</dd>
+                </div>
+              </dl>
+            </TabsContent>
             <TabsContent value="input"><JsonBlock :value="step.input" /></TabsContent>
             <TabsContent value="output"><JsonBlock :value="step.output" /></TabsContent>
             <TabsContent value="attributes">

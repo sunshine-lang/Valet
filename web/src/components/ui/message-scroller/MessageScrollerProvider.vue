@@ -4,7 +4,8 @@ import { provideMessageScroller } from './useMessageScroller'
 
 const props = defineProps<MessageScrollerProviderProps>()
 
-provideMessageScroller(props)
+const { context } = provideMessageScroller(props)
+defineExpose({ scrollToMessage: context.scrollToMessage })
 </script>
 
 <template>

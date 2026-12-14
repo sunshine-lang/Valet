@@ -8,7 +8,8 @@ export const SIDEBAR_MOBILE_BREAKPOINT = 680
 
 export const [useSidebar, provideSidebarContext] = createContext<{
   state: ComputedRef<'expanded' | 'collapsed'>
-  open: Ref<boolean>
+  open: ComputedRef<boolean>
+  temporarilyCollapsed: Ref<boolean>
   setOpen: (value: boolean) => void
   isMobile: Ref<boolean>
   openMobile: Ref<boolean>

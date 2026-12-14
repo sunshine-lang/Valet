@@ -18,6 +18,7 @@ const props = defineProps<{
   working: boolean
   hasBody: boolean
   toolCalls: number
+  toolWarning?: string
   status?: string | null
   startedAt?: string | null
   endedAt?: string | null
@@ -26,7 +27,8 @@ const props = defineProps<{
 
 const active = computed(() => props.working || props.status === 'running' || props.status === 'awaiting_confirmation')
 const manualOpen = ref<boolean>()
-const open = computed(() => manualOpen.value ?? (active.value || props.status === 'failed'))
+const warning = computed(() => props.status === 'completed' && props.toolWarning)
+const open = computed(() => manualOpen.value ?? (active.value || props.status === 'failed' || !!warning.value))
 const now = ref(Date.now())
 
 watch(active, (running, _, onCleanup) => {
@@ -51,7 +53,7 @@ const headline = computed(() => {
   if (active.value) return '执行中'
   if (props.status === 'failed') return '执行失败'
   if (props.status === 'cancelled') return '已取消'
-  return '已完成'
+  return warning.value || '已完成'
 })
 
 const lineStatus = computed(() => {
@@ -63,24 +65,28 @@ const lineStatus = computed(() => {
 
 <template>
   <TraceCollapsible :open="open" @update:open="manualOpen = $event">
-    <component :is="hasBody ? TraceCollapsibleTrigger : 'div'">
-      <TraceLine :status="lineStatus">
-        <TraceIcon>
-          <ShieldQuestionIcon v-if="status === 'awaiting_confirmation'" />
-          <Spinner v-else-if="active" />
-          <CircleAlertIcon v-else-if="status === 'failed'" />
-          <CircleSlashIcon v-else-if="status === 'cancelled'" />
-          <CheckIcon v-else />
-        </TraceIcon>
-        <TraceTitle>{{ headline }}</TraceTitle>
-        <TraceDescription v-if="toolCalls">{{ toolCalls }} 次工具调用</TraceDescription>
-        <TraceDescription v-if="elapsedMs != null">
-          {{ !active && elapsedMs < 1000 ? formatDuration(elapsedMs) : formatElapsed(elapsedMs) }}
-        </TraceDescription>
-      </TraceLine>
-    </component>
+    <div class="flex min-w-0 items-center justify-between gap-2">
+      <component :is="hasBody ? TraceCollapsibleTrigger : 'div'" class="min-w-0">
+        <TraceLine :status="lineStatus" class="flex-wrap gap-y-1">
+          <TraceIcon>
+            <ShieldQuestionIcon v-if="status === 'awaiting_confirmation'" />
+            <Spinner v-else-if="active" />
+            <CircleAlertIcon v-else-if="status === 'failed'" />
+            <CircleSlashIcon v-else-if="status === 'cancelled'" />
+            <CircleAlertIcon v-else-if="warning" class="text-(--workspace-warning)" />
+            <CheckIcon v-else />
+          </TraceIcon>
+          <TraceTitle class="shrink-0" :class="(warning || status === 'awaiting_confirmation') && 'text-(--workspace-warning)'">{{ headline }}</TraceTitle>
+          <TraceDescription v-if="toolCalls">{{ toolCalls }} 次工具调用</TraceDescription>
+          <TraceDescription v-if="elapsedMs != null">
+            {{ !active && elapsedMs < 1000 ? formatDuration(elapsedMs) : formatElapsed(elapsedMs) }}
+          </TraceDescription>
+        </TraceLine>
+      </component>
+      <slot name="actions" />
+    </div>
     <TraceCollapsibleContent v-if="hasBody">
-      <Trace>
+      <Trace class="ml-2 w-auto border-l pl-3">
         <slot />
       </Trace>
     </TraceCollapsibleContent>
