@@ -23,7 +23,7 @@
 | 导航与设置 | [AppSidebar](../../../web/src/components/AppSidebar.vue)、[SettingsView](../../../web/src/views/SettingsView.vue)、[useTheme](../../../web/src/composables/useTheme.ts) | 导航只决定打开哪个入口。复用同一套设置内容，支持头像弹窗和旧链接，主题偏好与后端表单分离。 |
 | 模型和工具 | [ModelConfigDrawer](../../../web/src/components/ModelConfigDrawer.vue)、[ToolsView](../../../web/src/views/ToolsView.vue)、[供应商目录](../../../services/agent-api/src/agent_api/llm/providers.py) | 统一读取与保存配置。沿用真实供应商、工具和高级选项，快选与设置使用同一份有效配置。 |
 | 输入与收件 | [ChatView](../../../web/src/views/ChatView.vue)、[Composer](../../../web/src/components/Composer.vue)、[聊天状态](../../../web/src/stores/chat.ts) | 独立管理用户未发送草稿。现有聊天状态继续负责回执、流式事件和恢复。 |
-| 消息与本轮详情 | [RunActivity](../../../web/src/components/RunActivity.vue)、[TraceDrawer](../../../web/src/components/TraceDrawer.vue)、[TraceTimeline](../../../web/src/components/TraceTimeline.vue)、[追踪状态](../../../web/src/stores/traces.ts) | 复用时间线和追踪数据，替换模态容器。每个详情视图持有明确的会话 ID、运行 ID 和选中步骤。 |
+| 消息与本轮详情 | [RunActivity](../../../web/src/components/RunActivity.vue)、[RunPanel](../../../web/src/components/RunPanel.vue)、[TraceTimeline](../../../web/src/components/TraceTimeline.vue)、[追踪状态](../../../web/src/stores/traces.ts) | 复用时间线和追踪数据。桌面并排、手机上下对照。每个详情视图持有明确的会话 ID、运行 ID 和选中步骤。 |
 | 网络与能力 | [前端请求](../../../web/src/lib/api.ts)、[类型](../../../web/src/lib/types.ts)、[后端路由](../../../services/agent-api/src/agent_api/api.py) | 在边界统一处理协议、错误和能力可用性。新增契约先写请求、响应、异常和兼容用例，再接页面。 |
 
 **开发约定**
@@ -84,6 +84,8 @@
 T07 已将编辑检查集中在 [composerState](../../../web/src/lib/composerState.ts)。待确认条目保留首次编码结果，按会话和消息双重核对回执。见[验收记录](evidence/t07/README.md)。
 
 T08 明确区分带目标的追加和改发的新消息。追加晚于审批到达时仍归原轮，只有新消息替换审批。项目外已读文件的写入审批携带本次读取的版本摘要，恢复后重新核对，不借审批读取正文。见[实测与限制](evidence/t08/README.md)。
+
+T09 对每轮消息和工具结果按实际运行编号分组。详情使用同一份追踪缓存，补查期间到达的流式事件优先。关闭后恢复焦点和侧栏，未创建多标签。见[布局、异常和真实任务记录](evidence/t09/README.md)。
 
 ## 5. 第三阶段的接口缺口
 

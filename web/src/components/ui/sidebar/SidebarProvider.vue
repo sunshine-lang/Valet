@@ -22,13 +22,17 @@ const emits = defineEmits<{
 const isMobile = useMediaQuery(`(width < ${SIDEBAR_MOBILE_BREAKPOINT}px)`)
 const openMobile = ref(false)
 
-const open = useVModel(props, 'open', emits, {
+const preferredOpen = useVModel(props, 'open', emits, {
   defaultValue: props.defaultOpen ?? false,
   passive: (props.open === undefined) as false,
 }) as Ref<boolean>
 
+const temporarilyCollapsed = ref(false)
+const open = computed(() => preferredOpen.value && !temporarilyCollapsed.value)
+
 function setOpen(value: boolean) {
-  open.value = value
+  temporarilyCollapsed.value = false
+  preferredOpen.value = value
   localStorage.setItem('valet-sidebar', value ? 'expanded' : 'collapsed')
 }
 
@@ -48,6 +52,7 @@ const state = computed(() => open.value ? 'expanded' : 'collapsed')
 provideSidebarContext({
   state,
   open,
+  temporarilyCollapsed,
   setOpen,
   isMobile,
   openMobile,

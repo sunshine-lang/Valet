@@ -4,11 +4,11 @@
 
 ## 当前工作
 
-**001 · Valet 工作台改版**　2026-12-13
+**001 · Valet 工作台改版**　2026-12-14
 
-第一阶段 T01–T05 已集成，待用户体验评审。可查看[首页与导航](001-valet-workspace/evidence/t01-t02/README.md)、[设置、外观与快捷键](001-valet-workspace/evidence/t03-t04/README.md)及[模型连接与配置](001-valet-workspace/evidence/t05/README.md)的实测记录。真实模型任务按第二阶段单独验证。
+第一阶段 T01–T05 已集成，待用户体验评审。可查看[首页与导航](001-valet-workspace/evidence/t01-t02/README.md)、[设置、外观与快捷键](001-valet-workspace/evidence/t03-t04/README.md)及[模型连接与配置](001-valet-workspace/evidence/t05/README.md)的实测记录。
 
-第二阶段已完成 [T06 会话草稿](001-valet-workspace/evidence/t06/README.md)、[T07 输入与发送](001-valet-workspace/evidence/t07/README.md)和 [T08 中途控制](001-valet-workspace/evidence/t08/README.md)，下一项为 T09 消息与详情。
+第二阶段已完成 [T06 草稿](001-valet-workspace/evidence/t06/README.md)、[T07 输入与发送](001-valet-workspace/evidence/t07/README.md)、[T08 中途控制](001-valet-workspace/evidence/t08/README.md)和 [T09 消息与详情](001-valet-workspace/evidence/t09/README.md)。本地真实模型通过两轮只读验证，原百炼连接鉴权失败。当前 9 / 18 项，待用户体验评审。下一阶段从 T10、T11 开始。
 
 | 需要回答的问题 | 阅读入口 |
 | --- | --- |
@@ -42,7 +42,7 @@
 2. **提交并推送。** 每项可验证的改动都在开发分支单独提交并推送到 `origin`。提交信息写清规格和任务编号。一个节点可以包含实现、测试和验收记录等多次提交。
 3. **逐个合并。** 在最新 `main` 上按依赖顺序合入当前节点。使用 `git merge --no-ff --no-commit <节点提交>` 检查合并结果，解决冲突，运行受影响的测试与构建。通过后用 `git commit` 生成合并提交，第一父提交保留原主线。通过 PR 合并时也保留合并提交。
 4. **核对远端。** 给合并提交打带注释的标签，格式为 `sdd/<规格编号>/<节点>`，例如 `sdd/001/t06`。推送 `main` 和标签，核对远端提交、标签指向和本地结果。若远端已前进，先整合并重新验证。开发分支同步到合入后的主线，再开始下一节点。
-5. **记录结果。** 在验收记录中区分开发提交、主线合并提交和验证范围。产品体验评审单独登记。见 [001 第一阶段合并记录](001-valet-workspace/integration.md)。
+5. **记录结果。** 在验收记录中区分开发提交、主线合并提交和验证范围。产品体验评审单独登记。见 [001 主线合并记录](001-valet-workspace/integration.md)。
 
 ### 需要回退时
 

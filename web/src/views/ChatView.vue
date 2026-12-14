@@ -5,7 +5,9 @@ import {
   FileTextIcon,
   FolderTreeIcon,
   GitPullRequestIcon,
+  PanelRightIcon,
 } from '@lucide/vue'
+import { useEventListener, useMediaQuery } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -20,7 +22,8 @@ import PageHeader from '@/components/PageHeader.vue'
 import ReasoningStep from '@/components/ReasoningStep.vue'
 import RunActivity from '@/components/RunActivity.vue'
 import ToolCallCard from '@/components/ToolCallCard.vue'
-import TraceDrawer from '@/components/TraceDrawer.vue'
+import RunPanel from '@/components/RunPanel.vue'
+import { useSidebar } from '@/components/ui/sidebar'
 import { Button } from '@/components/ui/button'
 import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker'
 import { Message, MessageContent, MessageFooter } from '@/components/ui/message'
@@ -32,10 +35,12 @@ import { Spinner } from '@/components/ui/spinner'
 import UserMessage from '@/components/UserMessage.vue'
 import { useOpenSettings } from '@/composables/useSettings'
 import { api, ApiError } from '@/lib/api'
+import { groupMessages, type RunGroup } from '@/lib/chatTurns'
 import { canSuggest } from '@/lib/composerState'
-import { formatCost, formatTokens, STOP_REASON_LABELS } from '@/lib/format'
+import { STOP_REASON_LABELS } from '@/lib/format'
+import { composing } from '@/lib/shortcuts'
 import { effortLabel } from '@/lib/modelConfig'
-import type { AgentConfig, Attachment, Message as ChatMessage, Run, ToolInfo, WriteReceipt } from '@/lib/types'
+import type { AgentConfig, Attachment, Message as ChatMessage, ToolInfo, WriteReceipt } from '@/lib/types'
 import { useAgentConfigStore } from '@/stores/agentConfig'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
@@ -61,8 +66,14 @@ const differentDefault = computed(() => {
 const composer = ref<InstanceType<typeof Composer>>()
 const loadingOptions = ref(true)
 const optionsFailed = ref(false)
-const traceOpen = ref(false)
+const { temporarilyCollapsed, open: sidebarOpen, openMobile } = useSidebar()
+const twoColumns = useMediaQuery('(680px <= width < 944px)')
+const stacked = useMediaQuery('(width < 680px)')
+const history = ref<InstanceType<typeof MessageScrollerProvider>>()
+const expanded = ref(false)
 const traceRunId = ref<string | null>(null)
+const selectedRun = computed(() => traceRunId.value ? chat.runsById[traceRunId.value] : undefined)
+let returnFocus: HTMLElement | null = null
 const agentName = computed(() => sessions.agentName)
 const modelReady = computed(() => sessions.llmConfigured === true && sessions.backendOnline === true && !!agentConfig.value)
 
@@ -92,6 +103,8 @@ watch(
   (id) => {
     input.value = chat.draftFor(id)
     traceRunId.value = null
+    expanded.value = false
+    returnFocus = null
     if (id) chat.open(id)
     else chat.reset()
   },
@@ -175,14 +188,6 @@ async function patchConfig(partial: Partial<AgentConfig>) {
   }
 }
 
-interface RunGroup {
-  key: string
-  run: Run | undefined
-  users: ChatMessage[]
-  assistant: ChatMessage[]
-  lastAssistant?: ChatMessage
-}
-
 const toolResults = computed(() => {
   const results = new Map<string, ChatMessage>()
   const owners = new Map<string, string>()
@@ -200,25 +205,9 @@ const toolResults = computed(() => {
   return results
 })
 
-const groups = computed<RunGroup[]>(() => {
-  const out: RunGroup[] = []
-  for (const m of chat.messages) {
-    if (m.role === 'user') {
-      const last = out.at(-1)
-      if (last && m.run_id && last.users[0]?.run_id === m.run_id) last.users.push(m)
-      else out.push({ key: m.id, run: m.run_id ? chat.runsById[m.run_id] : undefined, users: [m], assistant: [] })
-    } else if (m.role === 'assistant') {
-      const group = out.at(-1)
-      if (group) {
-        group.assistant.push(m)
-        group.lastAssistant = m
-      }
-    }
-  }
-  return out
-})
-
+const groups = computed(() => groupMessages(chat.messages, chat.runsById))
 const latestRunId = computed(() => chat.runs.at(-1)?.id ?? null)
+const roundNumbers = computed(() => new Map(chat.runs.map((run, index) => [run.id, index + 1])))
 
 const writeLabels: Record<WriteReceipt['state'], string> = {
   written: '已写入',
@@ -259,10 +248,45 @@ function hasActivityBody(g: RunGroup) {
     || (!!chat.thinking && chat.thinking.runId === g.run?.id)
 }
 
-function openTrace(runId: string | null) {
+function openTrace(runId: string, event: MouseEvent) {
+  if (runId === traceRunId.value) return closeTrace()
+  if (chat.runsById[runId]?.session_id !== sessionId.value) return
+  returnFocus = document.activeElement instanceof HTMLTextAreaElement
+    ? document.activeElement : event.currentTarget as HTMLElement
   traceRunId.value = runId
-  traceOpen.value = true
 }
+
+function closeTrace() {
+  traceRunId.value = null
+  expanded.value = false
+  const target = returnFocus
+  returnFocus = null
+  nextTick(() => {
+    if (target?.isConnected) target.focus({ preventScroll: true })
+    else composer.value?.focus()
+  })
+}
+
+watch([traceRunId, twoColumns], ([id, narrow]) => {
+  temporarilyCollapsed.value = !!id && narrow
+})
+// 收窄后保持被查看的回复可见。后续事件刷新不触发跳转，仍可自由上翻。
+watch([traceRunId, stacked, expanded], ([id]) => {
+  if (id && id !== latestRunId.value) history.value?.scrollToMessage('reply-' + id, { align: 'nearest' })
+}, { flush: 'post' })
+watch(sidebarOpen, open => {
+  if (open && twoColumns.value && selectedRun.value) closeTrace()
+})
+onBeforeUnmount(() => { temporarilyCollapsed.value = false })
+
+useEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !selectedRun.value || event.defaultPrevented || composing(event) ||
+      event.repeat || openMobile.value || route.query.settings ||
+      document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
+  event.preventDefault()
+  if (expanded.value) expanded.value = false
+  else closeTrace()
+})
 
 const skillTitles = computed(() => new Map(catalogSkills.value.map(skill => [skill.name, skill.title])))
 
@@ -292,285 +316,323 @@ function applySuggestion(prompt: string) {
 </script>
 
 <template>
-  <PageHeader :title="isEmpty ? undefined : title" :home-label="agentName">
-    <template #actions>
-      <Button v-if="latestRunId" variant="ghost" size="sm" class="text-muted-foreground" @click="openTrace(chat.activeRunId ?? latestRunId)">
-        <ActivityIcon />运行追踪
-      </Button>
-    </template>
-  </PageHeader>
-
-  <div class="chat-column flex min-h-0 flex-1 flex-col" :class="isEmpty && 'overflow-y-auto'">
-    <MessageScrollerProvider v-if="!isEmpty" :key="sessionId ?? 'new'" auto-scroll default-scroll-position="end">
-      <MessageScroller class="flex-1">
-        <MessageScrollerViewport>
-          <MessageScrollerContent
-            aria-label="聊天记录"
-            :aria-busy="chat.busy || chat.loading"
-            class="chat-measure mx-auto gap-6 py-6"
-          >
-            <div v-if="chat.loading" class="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
-              <Spinner />正在加载对话…
-            </div>
-            <template v-for="group in groups" :key="group.key">
-              <MessageScrollerItem
-                v-for="(user, index) in group.users"
-                :key="user.id"
-                :message-id="user.id"
-                scroll-anchor
-              >
-                <UserMessage
-                  :text="user.content"
-                  :files="user.attachments"
-                  :skills="user.skill_names"
-                  :skill-titles="skillTitles"
-                >
-                  <span v-if="index">已加入本轮的补充要求</span>
-                  <MessageActions v-if="user.content" :message="user" />
-                </UserMessage>
-              </MessageScrollerItem>
-
-              <MessageScrollerItem :message-id="'reply-' + group.key">
-                <Message :aria-label="agentName + ' 的回复'">
-                  <MessageContent class="gap-3">
-                    <RunActivity
-                      v-if="group.run"
-                      :working="isWorking(group)"
-                      :has-body="hasActivityBody(group)"
-                      :tool-calls="group.run.tool_calls"
-                      :status="group.run.status"
-                      :started-at="group.run.started_at"
-                      :ended-at="group.run.ended_at"
-                      :duration-ms="group.run.duration_ms"
-                    >
-                      <template v-for="message in group.assistant" :key="message.id">
-                        <ReasoningStep v-if="message.reasoning" :text="message.reasoning" />
-                        <ToolCallCard
-                          v-for="call in message.tool_calls"
-                          :key="call.id"
-                          :call="call"
-                          :result="toolResults.get(message.id + ':' + call.id)"
-                          :awaiting="chat.pending?.run_id === group.run?.id && chat.pending?.tool_call_id === call.id && group.lastAssistant === message"
-                          :live="isLive(group)"
-                        />
-                      </template>
-                      <ReasoningStep
-                        v-if="chat.thinking && chat.thinking.runId === group.run?.id"
-                        :text="chat.thinking.text"
-                        live
-                      />
-                    </RunActivity>
-
-                    <div
-                      v-for="item in chat.writeReceipts.filter(r => r.run_id === group.run?.id)"
-                      :key="item.step_id"
-                      class="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground"
-                      :class="{ 'text-amber-700 dark:text-amber-400': item.state === 'uncertain' }"
-                    >
-                      <span class="font-medium">{{ writeLabels[item.state] }}</span>
-                      <span class="wrap-anywhere font-mono">{{ item.path }}</span>
-                      <span v-if="item.state === 'uncertain'">请先核对文件，避免重复写入。</span>
-                    </div>
-
-                    <template v-for="message in visibleAnswers(group)" :key="message.id">
-                      <MarkdownText :source="message.content" />
-                      <MessageActions
-                        v-if="message !== group.lastAssistant || isLive(group) || !group.run"
-                        :message="message"
-                      />
-                    </template>
-                    <MarkdownText v-if="chat.draft?.text.trim() && chat.draft.runId === group.run?.id" :source="chat.draft.text" streaming />
-
-                    <ConfirmationCard
-                      v-if="chat.pending && chat.pending.run_id === group.run?.id"
-                      :key="chat.pending.step_id"
-                      :pending="chat.pending"
-                      :disabled="chat.busy || chat.deciding || !!chat.outgoing.length || chat.syncFailed"
-                      @decide="chat.confirm"
-                    />
-
-                    <Marker v-if="group.run?.status === 'failed' && !isLive(group)" role="alert" class="flex-wrap">
-                      <MarkerIcon class="text-destructive"><CircleAlertIcon /></MarkerIcon>
-                      <MarkerContent class="flex-1 text-destructive wrap-anywhere">
-                        {{ group.run.error?.trim() || STOP_REASON_LABELS[group.run.stop_reason ?? ''] || '任务未完成' }}
-                      </MarkerContent>
-                      <template v-if="chat.recovery?.runId === group.run.id">
-                        <div v-if="chat.recovery.action === 'answer'" class="flex flex-wrap items-center gap-2">
-                          <span>只根据已有结果补一次回答，不会重新执行操作。</span>
-                          <Button size="sm" variant="outline" @click="chat.answerOnly(group.run.id)">仅补答</Button>
-                        </div>
-                        <div v-else-if="confirmingRun === group.run.id" class="flex flex-wrap items-center gap-2">
-                          <span>{{ chat.recovery.usedTools ? '重新执行可能再次写入文件或运行命令，请先核对已有结果。' : '将重新发送原消息，开始一次新任务。' }}</span>
-                          <Button size="sm" variant="outline" @click="rerun(group.run.id)">确认重新执行</Button>
-                          <Button size="sm" variant="ghost" @click="confirmingRun = null">取消</Button>
-                        </div>
-                        <Button v-else size="sm" variant="outline" @click="confirmingRun = group.run.id">重新执行</Button>
-                      </template>
-                    </Marker>
-                    <p v-if="group.run?.status === 'completed' && group.run.stop_reason === 'stream_idle'" class="text-xs text-amber-700 dark:text-amber-400">
-                      模型停止输出，回答可能不完整。
-                    </p>
-
-                    <MessageFooter v-if="group.run && !isLive(group)" class="flex-wrap gap-x-2 gap-y-1 px-0 tabular-nums">
-                      <MessageActions
-                        v-if="group.lastAssistant && visibleAnswers(group).includes(group.lastAssistant)"
-                        :message="group.lastAssistant"
-                        class="-ml-2 mr-auto"
-                      />
-                      <span v-if="group.run.status !== 'failed' && group.run.stop_reason && !['final_answer', 'stream_idle', 'confirmation_required', 'user_cancelled', 'error'].includes(group.run.stop_reason)">
-                        {{ STOP_REASON_LABELS[group.run.stop_reason] ?? group.run.stop_reason }}
-                      </span>
-                      <div class="flex items-center gap-2">
-                        <span>{{ formatTokens(group.run.input_tokens + group.run.output_tokens) }} tokens</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{{ formatCost(group.run.cost_cny) }}</span>
-                        <Button variant="ghost" size="xs" @click="openTrace(group.run.id)">
-                          <ActivityIcon />查看追踪
-                        </Button>
-                      </div>
-                    </MessageFooter>
-                  </MessageContent>
-                </Message>
-              </MessageScrollerItem>
-            </template>
-
-            <MessageScrollerItem
-              v-for="item in chat.pendingInputs"
-              :key="item.client_message_id"
-              :message-id="item.client_message_id"
-              aria-live="polite"
-            >
-              <UserMessage :text="item.content" :files="item.attachments" :skills="item.skill_names" :skill-titles="skillTitles">
-                <span>{{ item.awaiting_response ? '已收件，尚未收到模型回应' : '已收件，待处理' }}</span>
-                <template v-if="!chat.busy && !chat.pending">
-                  <span class="basis-full text-right">继续会另开一轮处理这条消息。</span>
-                  <Button size="sm" variant="outline" :disabled="!!chat.inputAction || !!chat.outgoing.length || chat.syncFailed" @click="chat.resolveInput(item, 'continue')">继续处理</Button>
-                  <Button size="sm" variant="ghost" :disabled="!!chat.inputAction || !!chat.outgoing.length || chat.syncFailed" @click="chat.resolveInput(item, 'discard')">放弃</Button>
-                </template>
-              </UserMessage>
-            </MessageScrollerItem>
-
-            <MessageScrollerItem
-              v-for="item in chat.outgoing"
-              :key="item.id"
-              :message-id="item.id"
-              aria-live="polite"
-            >
-              <UserMessage :text="item.text" :files="item.files" :skills="item.skills" :skill-titles="skillTitles">
-                <span v-if="item.state === 'waiting'">等上一条确认后发送</span>
-                <span v-else-if="item.state === 'sending'">发送中…</span>
-                <span v-else-if="item.state === 'checking'">正在核对收件状态…</span>
-                <template v-else>
-                  <span class="text-destructive wrap-anywhere">{{ item.error }}</span>
-                  <Button size="sm" variant="outline" @click="chat.retry(item)">{{ item.state === 'unknown' ? '核对状态' : '重试发送' }}</Button>
-                  <Button size="sm" variant="ghost" @click="chat.dismiss(item)">移除本地副本</Button>
-                </template>
-              </UserMessage>
-            </MessageScrollerItem>
-          </MessageScrollerContent>
-        </MessageScrollerViewport>
-        <MessageScrollerButton aria-label="回到最新消息" />
-      </MessageScroller>
-    </MessageScrollerProvider>
-
-    <div
-      class="chat-measure mx-auto flex shrink-0 flex-col"
-      :class="isEmpty ? 'welcome my-auto' : 'gap-3 pt-2 pb-4 sm:pb-5'"
-    >
-      <div v-if="isEmpty" class="welcome-title">
-        <span aria-hidden="true" class="valet-mark" />
-        <h1>今天想做点什么？</h1>
-      </div>
-      <div v-if="loadingOptions && !modelReady" class="welcome-notice" role="status">
-        <Spinner /> 正在加载对话…
-      </div>
-      <div v-else-if="sessions.backendOnline === false" class="welcome-notice" role="status">
-        暂时无法连接 {{ agentName }} 服务
-        <Button variant="outline" size="sm" @click="loadChatOptions">重新连接</Button>
-      </div>
-      <template v-else-if="sessions.llmConfigured === false">
-        <div v-if="isEmpty" class="welcome-notice flex-col" role="status">
-          配置模型后即可开始对话
-          <Button data-settings-trigger="setup" @click="openSettings('setup')">去配置模型</Button>
-        </div>
-        <ModelSetupNotice v-else />
-      </template>
-      <div v-else-if="optionsFailed" role="status" class="welcome-notice mb-2">
-        {{ agentConfig ? '部分对话选项加载失败' : '模型配置加载失败' }}
-        <Button variant="outline" size="sm" @click="loadChatOptions">重新加载</Button>
-      </div>
-      <div v-if="sessionId && chat.syncFailed" role="status" class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-        暂时无法核对会话状态
-        <Button size="sm" variant="outline" :disabled="chat.loading" @click="chat.open(sessionId)">重新加载</Button>
-      </div>
-
-      <div v-if="sessionId && chat.sessionId === sessionId && chat.outputs.length" aria-label="输出文件" class="flex max-h-32 flex-wrap gap-2 overflow-auto p-0.5">
-        <ChatAttachment
-          v-for="file in chat.outputs"
-          :key="file.path"
-          :file="file"
-          :download-url="'/api/sessions/' + sessionId + '/files/content?path=' + encodeURIComponent(file.path)"
-        />
-      </div>
-      <p v-if="chat.outgoing.length" class="text-right text-xs text-muted-foreground">未确认的内容仅在本页保留，请勿刷新或关闭。</p>
-      <p v-if="differentDefault && activeConfig" role="status" class="text-xs leading-5 text-muted-foreground wrap-anywhere">
-        本轮继续使用 {{ activeConfig.provider }} / {{ activeConfig.model }}（思考强度{{ effortLabel(activeConfig.thinking_effort) }}）。新设置从下一轮生效。
-      </p>
-      <p v-if="chat.pending" id="approval-consequence" role="status" class="flex items-center gap-1.5 px-1 text-xs leading-5 text-amber-800 dark:text-amber-400">
-        <CircleAlertIcon class="size-3.5 shrink-0" />
-        {{ chat.deciding ? '正在提交审批决定…' : '发送新消息会取消上方待确认的操作。' }}
-      </p>
-      <p v-else-if="chat.stopping" role="status" class="px-1 text-xs text-muted-foreground">
-        已请求停止，正在核对本轮结果…
-      </p>
-      <Composer
-        :key="sessionId ?? 'new'"
-        v-if="!isEmpty || modelReady"
-        ref="composer"
-        v-model="input.text"
-        v-model:files="input.files"
-        v-model:selected-skills="input.skills"
-        :hero="isEmpty"
-        :busy="chat.busy"
-        :stopping="chat.stopping"
-        :awaiting-approval="!!chat.pending"
-        :config-pending="savingConfig || !agentConfig || chat.deciding"
-        :disabled="!modelReady || chat.loading || !!chat.inputAction || chat.syncFailed"
-        :model="agentConfig?.model"
-        :provider="provider"
-        :effort="agentConfig?.thinking_effort"
-        :allow-images="(activeConfig ?? agentConfig)?.image_input === true"
-        :skills="catalogSkills"
-        :context="contextEstimate"
-        :permission="chat.permissionMode"
-        :permission-limit="chat.permissionLimit"
-        :placeholder="isEmpty ? `给 ${agentName} 发消息，输入 / 选择技能` : composerPlaceholder"
-        @update:permission="chat.permissionMode = $event"
-        @update:model="patchConfig({ model: $event })"
-        @update:effort="patchConfig({ thinking_effort: $event })"
-        @submit="submit"
-        @stop="chat.cancel"
-      />
-      <div v-if="isEmpty && modelReady" class="welcome-suggestions">
-        <template v-if="showSuggestions">
-          <Button
-            v-for="item in suggestions" :key="item.label" type="button" variant="ghost"
-            @click="applySuggestion(item.prompt)"
-          >
-            <component :is="item.icon" />{{ item.label }}
+  <div class="conversation" :class="{ split: selectedRun, expanded: selectedRun && expanded }">
+    <section class="flex min-h-0 min-w-0 flex-col" aria-label="主对话">
+      <PageHeader :title="isEmpty ? undefined : title" :home-label="agentName">
+        <template #actions>
+          <Button v-if="latestRunId" variant="ghost" size="icon-sm" class="text-muted-foreground"
+            :aria-expanded="!!selectedRun" :aria-label="selectedRun ? '收起本轮详情' : '打开最近一轮详情'"
+            :title="selectedRun ? '收起本轮详情' : '打开最近一轮详情'" @mousedown.prevent
+            @click="selectedRun ? closeTrace() : openTrace(chat.activeRunId ?? latestRunId, $event)">
+            <PanelRightIcon />
           </Button>
         </template>
-        <p v-else-if="input.text === meetingPrompt && !composer?.draftState.hasAttachments" role="status" class="text-center text-xs text-muted-foreground">
-          点击加号添加会议记录，或直接粘贴原文
-        </p>
-      </div>
-    </div>
-  </div>
+      </PageHeader>
 
-  <TraceDrawer v-model:open="traceOpen" :run-id="traceRunId ?? chat.activeRunId ?? latestRunId" :live-run-id="chat.activeRunId" />
+      <div class="chat-column flex min-h-0 flex-1 flex-col" :class="isEmpty && 'overflow-y-auto'">
+        <MessageScrollerProvider v-if="!isEmpty" ref="history" :key="sessionId ?? 'new'" auto-scroll default-scroll-position="end">
+          <MessageScroller class="flex-1">
+            <MessageScrollerViewport>
+              <MessageScrollerContent
+                aria-label="聊天记录"
+                :aria-busy="chat.busy || chat.loading"
+                class="chat-measure mx-auto gap-5 py-5"
+              >
+                <div v-if="chat.loading" class="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
+                  <Spinner />正在加载对话…
+                </div>
+                <template v-for="group in groups" :key="group.key">
+                  <MessageScrollerItem
+                    v-for="(user, index) in group.users"
+                    :key="user.id"
+                    :message-id="user.id"
+                  >
+                    <UserMessage
+                      :text="user.content"
+                      :files="user.attachments"
+                      :skills="user.skill_names"
+                      :skill-titles="skillTitles"
+                    >
+                      <span v-if="index">已加入本轮的补充要求</span>
+                      <MessageActions v-if="user.content" :message="user" />
+                    </UserMessage>
+                  </MessageScrollerItem>
+
+                  <MessageScrollerItem :message-id="'reply-' + group.key">
+                    <Message :aria-label="agentName + ' 的回复'" :data-run-id="group.run?.id">
+                      <MessageContent class="gap-3">
+                        <RunActivity
+                          v-if="group.run"
+                          :working="isWorking(group)"
+                          :has-body="hasActivityBody(group)"
+                          :tool-calls="group.run.tool_calls"
+                          :tool-warning="group.toolWarning"
+                          :status="group.run.status"
+                          :started-at="group.run.started_at"
+                          :ended-at="group.run.ended_at"
+                          :duration-ms="group.run.duration_ms"
+                        >
+                          <template #actions>
+                            <Button variant="ghost" size="xs" class="shrink-0 text-muted-foreground"
+                              :aria-expanded="group.run.id === traceRunId" :aria-controls="group.run.id === traceRunId ? 'run-panel' : undefined"
+                              :aria-label="'第 ' + roundNumbers.get(group.run.id) + ' 轮详情'"
+                              @mousedown.prevent @click="openTrace(group.run.id, $event)">
+                              <ActivityIcon />{{ group.run.id === traceRunId ? '收起详情' : '本轮详情' }}
+                            </Button>
+                          </template>
+                          <template v-for="message in group.assistant" :key="message.id">
+                            <ReasoningStep v-if="message.reasoning" :text="message.reasoning" />
+                            <ToolCallCard
+                              v-for="call in message.tool_calls"
+                              :key="call.id"
+                              :call="call"
+                              :result="toolResults.get(message.id + ':' + call.id)"
+                              :awaiting="chat.pending?.run_id === group.run?.id && chat.pending?.tool_call_id === call.id && group.lastAssistant === message"
+                              :live="isLive(group)"
+                            />
+                          </template>
+                          <ReasoningStep
+                            v-if="chat.thinking && chat.thinking.runId === group.run?.id"
+                            :text="chat.thinking.text"
+                            live
+                          />
+                        </RunActivity>
+
+                        <div
+                          v-for="item in chat.writeReceipts.filter(r => r.run_id === group.run?.id)"
+                          :key="item.step_id"
+                          class="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground"
+                          :class="{ 'text-amber-700 dark:text-amber-400': item.state === 'uncertain' }"
+                        >
+                          <span class="font-medium">{{ writeLabels[item.state] }}</span>
+                          <span class="wrap-anywhere font-mono">{{ item.path }}</span>
+                          <span v-if="item.state === 'uncertain'">请先核对文件，避免重复写入。</span>
+                        </div>
+
+                        <template v-for="message in visibleAnswers(group)" :key="message.id">
+                          <MarkdownText :source="message.content" />
+                          <MessageActions
+                            v-if="message !== group.lastAssistant || isLive(group) || !group.run"
+                            :message="message"
+                          />
+                        </template>
+                        <MarkdownText v-if="chat.draft?.text.trim() && chat.draft.runId === group.run?.id" :source="chat.draft.text" streaming />
+
+                        <ConfirmationCard
+                          v-if="chat.pending && chat.pending.run_id === group.run?.id"
+                          :key="chat.pending.step_id"
+                          :pending="chat.pending"
+                          :disabled="chat.busy || chat.deciding || !!chat.outgoing.length || chat.syncFailed"
+                          @decide="chat.confirm"
+                        />
+
+                        <Marker v-if="group.run?.status === 'failed' && !isLive(group)" role="alert" class="flex-wrap">
+                          <MarkerIcon class="text-destructive"><CircleAlertIcon /></MarkerIcon>
+                          <MarkerContent class="flex-1 text-destructive wrap-anywhere">
+                            {{ group.run.error?.trim() || STOP_REASON_LABELS[group.run.stop_reason ?? ''] || '任务未完成' }}
+                          </MarkerContent>
+                          <template v-if="chat.recovery?.runId === group.run.id">
+                            <div v-if="chat.recovery.action === 'answer'" class="flex flex-wrap items-center gap-2">
+                              <span>只根据已有结果补一次回答，不会重新执行操作。</span>
+                              <Button size="sm" variant="outline" @click="chat.answerOnly(group.run.id)">仅补答</Button>
+                            </div>
+                            <div v-else-if="confirmingRun === group.run.id" class="flex flex-wrap items-center gap-2">
+                              <span>{{ chat.recovery.usedTools ? '重新执行可能再次写入文件或运行命令，请先核对已有结果。' : '将重新发送原消息，开始一次新任务。' }}</span>
+                              <Button size="sm" variant="outline" @click="rerun(group.run.id)">确认重新执行</Button>
+                              <Button size="sm" variant="ghost" @click="confirmingRun = null">取消</Button>
+                            </div>
+                            <Button v-else size="sm" variant="outline" @click="confirmingRun = group.run.id">重新执行</Button>
+                          </template>
+                        </Marker>
+                        <p v-if="group.run?.status === 'completed' && group.run.stop_reason === 'stream_idle'" class="text-xs text-amber-700 dark:text-amber-400">
+                          模型停止输出，回答可能不完整。
+                        </p>
+
+                        <MessageFooter v-if="group.run && !isLive(group)" class="flex-wrap gap-x-2 gap-y-1 px-0 tabular-nums">
+                          <MessageActions
+                            v-if="group.lastAssistant && visibleAnswers(group).includes(group.lastAssistant)"
+                            :message="group.lastAssistant"
+                            class="-ml-2 mr-auto"
+                          />
+                          <span v-if="group.run.status !== 'failed' && group.run.stop_reason && !['final_answer', 'stream_idle', 'confirmation_required', 'user_cancelled', 'error'].includes(group.run.stop_reason)">
+                            {{ STOP_REASON_LABELS[group.run.stop_reason] ?? group.run.stop_reason }}
+                          </span>
+                        </MessageFooter>
+                      </MessageContent>
+                    </Message>
+                  </MessageScrollerItem>
+                </template>
+
+                <MessageScrollerItem
+                  v-for="item in chat.pendingInputs"
+                  :key="item.client_message_id"
+                  :message-id="item.client_message_id"
+                  aria-live="polite"
+                >
+                  <UserMessage :text="item.content" :files="item.attachments" :skills="item.skill_names" :skill-titles="skillTitles">
+                    <span>{{ item.awaiting_response ? '已收件，尚未收到模型回应' : '已收件，待处理' }}</span>
+                    <template v-if="!chat.busy && !chat.pending">
+                      <span class="basis-full text-right">继续会另开一轮处理这条消息。</span>
+                      <Button size="sm" variant="outline" :disabled="!!chat.inputAction || !!chat.outgoing.length || chat.syncFailed" @click="chat.resolveInput(item, 'continue')">继续处理</Button>
+                      <Button size="sm" variant="ghost" :disabled="!!chat.inputAction || !!chat.outgoing.length || chat.syncFailed" @click="chat.resolveInput(item, 'discard')">放弃</Button>
+                    </template>
+                  </UserMessage>
+                </MessageScrollerItem>
+
+                <MessageScrollerItem
+                  v-for="item in chat.outgoing"
+                  :key="item.id"
+                  :message-id="item.id"
+                  aria-live="polite"
+                >
+                  <UserMessage :text="item.text" :files="item.files" :skills="item.skills" :skill-titles="skillTitles">
+                    <span v-if="item.state === 'waiting'">等上一条确认后发送</span>
+                    <span v-else-if="item.state === 'sending'">发送中…</span>
+                    <span v-else-if="item.state === 'checking'">正在核对收件状态…</span>
+                    <template v-else>
+                      <span class="text-destructive wrap-anywhere">{{ item.error }}</span>
+                      <Button size="sm" variant="outline" @click="chat.retry(item)">{{ item.state === 'unknown' ? '核对状态' : '重试发送' }}</Button>
+                      <Button size="sm" variant="ghost" @click="chat.dismiss(item)">移除本地副本</Button>
+                    </template>
+                  </UserMessage>
+                </MessageScrollerItem>
+              </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <MessageScrollerButton aria-label="回到最新消息" />
+          </MessageScroller>
+        </MessageScrollerProvider>
+
+        <div
+          class="chat-measure mx-auto flex shrink-0 flex-col"
+          :class="isEmpty ? 'welcome my-auto' : 'chat-input gap-2 pt-2 pb-4 sm:pb-5'"
+        >
+          <div v-if="isEmpty" class="welcome-title">
+            <span aria-hidden="true" class="valet-mark" />
+            <h1>今天想做点什么？</h1>
+          </div>
+          <div v-if="loadingOptions && !modelReady" class="welcome-notice" role="status">
+            <Spinner /> 正在加载对话…
+          </div>
+          <div v-else-if="sessions.backendOnline === false" class="welcome-notice" role="status">
+            暂时无法连接 {{ agentName }} 服务
+            <Button variant="outline" size="sm" @click="loadChatOptions">重新连接</Button>
+          </div>
+          <template v-else-if="sessions.llmConfigured === false">
+            <div v-if="isEmpty" class="welcome-notice flex-col" role="status">
+              配置模型后即可开始对话
+              <Button data-settings-trigger="setup" @click="openSettings('setup')">去配置模型</Button>
+            </div>
+            <ModelSetupNotice v-else />
+          </template>
+          <div v-else-if="optionsFailed" role="status" class="welcome-notice mb-2">
+            {{ agentConfig ? '部分对话选项加载失败' : '模型配置加载失败' }}
+            <Button variant="outline" size="sm" @click="loadChatOptions">重新加载</Button>
+          </div>
+          <div v-if="sessionId && chat.syncFailed" role="status" class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+            暂时无法核对会话状态
+            <Button size="sm" variant="outline" :disabled="chat.loading" @click="chat.open(sessionId)">重新加载</Button>
+          </div>
+
+          <div v-if="sessionId && chat.sessionId === sessionId && chat.outputs.length" aria-label="输出文件" class="flex max-h-32 flex-wrap gap-2 overflow-auto p-0.5">
+            <ChatAttachment
+              v-for="file in chat.outputs"
+              :key="file.path"
+              :file="file"
+              :download-url="'/api/sessions/' + sessionId + '/files/content?path=' + encodeURIComponent(file.path)"
+            />
+          </div>
+          <p v-if="chat.outgoing.length" class="text-right text-xs text-muted-foreground">未确认的内容仅在本页保留，请勿刷新或关闭。</p>
+          <p v-if="differentDefault && activeConfig" role="status" class="text-xs leading-5 text-muted-foreground wrap-anywhere">
+            本轮继续使用 {{ activeConfig.provider }} / {{ activeConfig.model }}（思考强度{{ effortLabel(activeConfig.thinking_effort) }}）。新设置从下一轮生效。
+          </p>
+          <p v-if="chat.pending" id="approval-consequence" role="status" class="flex items-center gap-1.5 px-1 text-xs leading-5 text-amber-800 dark:text-amber-400">
+            <CircleAlertIcon class="size-3.5 shrink-0" />
+            {{ chat.deciding ? '正在提交审批决定…' : '发送新消息会取消上方待确认的操作。' }}
+          </p>
+          <p v-else-if="chat.stopping" role="status" class="px-1 text-xs text-muted-foreground">
+            已请求停止，正在核对本轮结果…
+          </p>
+          <Composer
+            :key="sessionId ?? 'new'"
+            v-if="!isEmpty || modelReady"
+            ref="composer"
+            v-model="input.text"
+            v-model:files="input.files"
+            v-model:selected-skills="input.skills"
+            :hero="isEmpty"
+            :busy="chat.busy"
+            :stopping="chat.stopping"
+            :awaiting-approval="!!chat.pending"
+            :config-pending="savingConfig || !agentConfig || chat.deciding"
+            :disabled="!modelReady || chat.loading || !!chat.inputAction || chat.syncFailed"
+            :model="agentConfig?.model"
+            :provider="provider"
+            :effort="agentConfig?.thinking_effort"
+            :allow-images="(activeConfig ?? agentConfig)?.image_input === true"
+            :skills="catalogSkills"
+            :context="contextEstimate"
+            :permission="chat.permissionMode"
+            :permission-limit="chat.permissionLimit"
+            :placeholder="isEmpty ? `给 ${agentName} 发消息，输入 / 选择技能` : composerPlaceholder"
+            @update:permission="chat.permissionMode = $event"
+            @update:model="patchConfig({ model: $event })"
+            @update:effort="patchConfig({ thinking_effort: $event })"
+            @submit="submit"
+            @stop="chat.cancel"
+          />
+          <div v-if="isEmpty && modelReady" class="welcome-suggestions">
+            <template v-if="showSuggestions">
+              <Button
+                v-for="item in suggestions" :key="item.label" type="button" variant="ghost"
+                @click="applySuggestion(item.prompt)"
+              >
+                <component :is="item.icon" />{{ item.label }}
+              </Button>
+            </template>
+            <p v-else-if="input.text === meetingPrompt && !composer?.draftState.hasAttachments" role="status" class="text-center text-xs text-muted-foreground">
+              点击加号添加会议记录，或直接粘贴原文
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+    <RunPanel v-if="selectedRun" :key="selectedRun.id" :run="selectedRun" :number="roundNumbers.get(selectedRun.id)!"
+      :expanded="expanded" @resize="expanded = !expanded" @close="closeTrace" />
+  </div>
 </template>
 
 <style scoped>
+.conversation {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.conversation.split {
+  grid-template-columns: minmax(0, 1fr) min(52%, max(376px, 44.4vw));
+}
+.conversation.expanded {
+  grid-template-columns: minmax(min(315px, 48%), 35%) minmax(0, 1fr);
+}
+.conversation :deep(#run-panel) { border-left: 1px solid var(--border); }
+.chat-input {
+  max-height: max(110px, 65%);
+  overflow-y: auto;
+  /* 给输入框阴影留出空间。 */
+  padding-inline: 10px;
+  box-sizing: content-box;
+}
+@media (width < 680px) {
+  .conversation.split { grid-template: minmax(0, 1fr) 43% / minmax(0, 1fr); }
+  .conversation.expanded { grid-template-rows: minmax(min(210px, 56%), 34%) minmax(0, 1fr); }
+  .conversation :deep(#run-panel) { border-left: none; border-top: 1px solid var(--border); }
+}
+@media (width < 680px) and (height < 500px) {
+  .conversation.split { grid-template-rows: minmax(0, 1fr) 33%; }
+  .conversation.expanded { grid-template-rows: minmax(0, 1fr) 45%; }
+  .chat-input { padding-block: 4px; }
+}
 .chat-column {
   container: chat / inline-size;
 }

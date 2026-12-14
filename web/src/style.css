@@ -157,6 +157,12 @@
   --sidebar-ring: var(--ring);
 }
 
+@media (min-width: 944px) {
+  [data-slot="sidebar-wrapper"]:has(#run-panel) {
+    --workspace-sidebar-width: clamp(171px, 18.7vw, 211px);
+  }
+}
+
 @media (max-width: 820px) {
   :root {
     --workspace-sidebar-width: 188px;

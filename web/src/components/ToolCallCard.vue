@@ -12,6 +12,7 @@ import {
   TraceLine,
   TraceTitle,
 } from '@/components/ui/trace'
+import { toolResultStatus } from '@/lib/chatTurns'
 import { parseJson } from '@/lib/format'
 import type { Message, ToolCall } from '@/lib/types'
 
@@ -22,24 +23,7 @@ const parsedResult = computed(() => (props.result ? parseJson(props.result.conte
 const status = computed(() => {
   if (props.awaiting) return 'pending'
   if (!props.result) return props.live ? 'running' : 'cancelled'
-  const r = parsedResult.value as Record<string, unknown> | null
-  if (r && typeof r === 'object' && 'error' in r) {
-    if (r.error === 'write_unconfirmed') return 'uncertain'
-    if (r.error === 'dependency_failed' || r.error === 'skipped') return 'skipped'
-    if (r.error === 'timeout') return 'timeout'
-    if (r.error === 'blocked') return 'blocked'
-    if (r.error === 'rejected_by_user') return 'rejected'
-    if (r.error === 'interrupted') return 'cancelled'
-    return 'error'
-  }
-  if (r?.reused === true && ['write_file', 'str_replace'].includes(props.call.name)) return 'reused'
-  if (r && typeof r === 'object' && typeof r.process_id === 'string') {
-    if (r.status === 'running') return 'background'
-    if (r.status === 'timed_out') return 'timeout'
-    if (r.status === 'terminated') return 'cancelled'
-    if (typeof r.exit_code === 'number' && r.exit_code !== 0) return 'error'
-  }
-  return 'ok'
+  return toolResultStatus(props.call.name, parsedResult.value)
 })
 
 const STATUS_LABELS: Record<string, string> = {
