@@ -1,6 +1,8 @@
-# 001 · 第一阶段主分支合并记录
+# 001 · 主分支合并记录
 
 [交付流程](../README.md#按节点提交合并和回退) · [任务清单](tasks.md) · [功能验收](acceptance.md)
+
+## 第一阶段
 
 2026-12-13，`codex/shadcn-vue-ui` 的 9 个已有提交按依赖拆成 6 次合并。合并前的 `main` 为 `883a155`。表中标签指向合并后的版本，回退该节点时以第一父提交为基准。
 
@@ -18,3 +20,16 @@
 合并时保留了主线按步骤审批、写入结果核对、仅补答和重新执行前确认。T01–T02 与 T03–T04 分别沿用原先的联合实现和验收边界。T05 的前端依赖后端，撤销时先退前端。
 
 在临时 Git 索引里，从 `acc9754` 开始逆序应用每个合并相对第一父提交的反向差异。每一步均与对应父提交的文件树一致，最终还原到 `883a155` 的文件树 `a4e31c188347babd5a0f0a91f4bb03190cd928c7`。演练未改动主分支或运行数据。
+
+## 第二阶段
+
+各标签指向对应的独立合并提交。点开标签查看主线版本和父提交。
+
+| 节点 | 实现提交 | 主线合并 | 合并后标签 | 验收 |
+| --- | --- | --- | --- | --- |
+| T06 会话草稿 | `4131bf0`、`8902781` | `98cc77e` | [sdd/001/t06](https://github.com/sunshine-lang/Valet/commit/98cc77e2293629d852337face564926344aee4ac) | [首发与恢复](evidence/t06/README.md) |
+| T07 输入与发送 | `fb1859f` | `bf08e49` | [sdd/001/t07](https://github.com/sunshine-lang/Valet/commit/bf08e494bc4aba2c532ea28f3e982be6c8a5b7f4) | [前端 77 项与构建](evidence/t07/README.md) |
+| T08 中途控制 | `740a815`、`d5fadb9`、`9361170` | `6b0eaf7` | [sdd/001/t08](https://github.com/sunshine-lang/Valet/commit/6b0eaf7f462610f17bf7cd89e501bf038a566740) | [前端 82 项、后端 353 项、构建与 Ruff](evidence/t08/README.md) |
+| T09 消息与详情 | `6ef1b8d`、`7fb495c` | `sdd/001/t09^{commit}` | [sdd/001/t09](https://github.com/sunshine-lang/Valet/tree/sdd/001/t09) | [前端 89 项、构建与本地模型验证](evidence/t09/README.md) |
+
+按 T09、T08、T07 的顺序撤销可回到 T06。第二阶段未新增数据库列。回退前须核对未结束的运行、待处理输入及待确认写入。已完成的文件写入不会随代码回退。
