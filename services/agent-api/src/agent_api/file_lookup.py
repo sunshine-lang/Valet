@@ -1,4 +1,8 @@
-"""右侧文件查找与目录枚举：只读、按会话划分可见范围，不发起网络访问。"""
+"""只读文件查找与目录枚举。
+
+项目区统一返回 /workspace/...，会话上传与产物分别使用 /uploads/...、/outputs/...。
+即使项目根本身存在 uploads 或 outputs 目录，三种来源也不会共用同一个路径。
+"""
 
 import re
 from pathlib import Path
@@ -67,7 +71,7 @@ def search(
             key = (score, ZONE_ORDER[item["zone"]], item["path"].casefold(), item["path"])
             matches.append((key, item))
 
-    visit(_walk(workspace.root, "/", "workspace", None, None))
+    visit(_walk(workspace.root, "/workspace", "workspace", None, None))
     if session_id and not exhausted:
         visit(_walk(workspace.uploads, "/uploads", "uploads", session_id, accepted_uploads))
     if session_id and not exhausted:
@@ -135,7 +139,9 @@ def _canonical(workspace: Workspace, target: Path, zone: str) -> str:
         "outputs": workspace.outputs,
     }[zone]
     if zone == "workspace":
-        return "/" if target == base else f"/{target.relative_to(base).as_posix()}"
+        if target == base:
+            return "/workspace"
+        return f"/workspace/{target.relative_to(base).as_posix()}"
     if target == base:
         return f"/{zone}"
     return f"/{zone}/{target.relative_to(base).as_posix()}"
