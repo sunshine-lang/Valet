@@ -41,8 +41,8 @@
 | 节点 | 实现提交 | 主线合并 | 合并后标签 | 验收 |
 | --- | --- | --- | --- | --- |
 | T10 标签容器 | `75a8a30` | `sdd/001/t10^{commit}` | [sdd/001/t10](https://github.com/sunshine-lang/Valet/tree/sdd/001/t10) | [前端 98 项、构建与浏览器实测](evidence/t10/README.md) |
-| T11 查找与访问边界 | `b221726` | `sdd/001/t11^{commit}` | [sdd/001/t11](https://github.com/sunshine-lang/Valet/tree/sdd/001/t11) | [后端 363 项、Ruff、前端 98 项与构建回归](evidence/t11/README.md) |
+| T11 查找与访问边界 | `b221726`，复查修复 `ab26a50` | `sdd/001/t11^{commit}`，修复随后合入主线 | [sdd/001/t11](https://github.com/sunshine-lang/Valet/tree/sdd/001/t11) | [后端 364 项、Ruff、前端 98 项与构建回归](evidence/t11/README.md) |
 
 T10 未改动后端、接口或数据库。标签、草稿和宽度只存在当前页面的内存里，回退不涉及服务端数据。需要回退时在最新主线按 `git revert -m 1 sdd/001/t10` 撤销，随后按 T09–T06 的顺序处理第二阶段节点。
 
-T11 新增只读查找与目录枚举接口，未新增数据库列或迁移，也未改前端。回退时先撤销依赖它的 T12 页面接入，再按 `git revert -m 1 sdd/001/t11` 撤销。旧会话文件接口保持兼容；`.valet` 受限规则属于访问边界修复，如单独撤销须同步核对其他会话文件的可见性。
+T11 新增只读查找与目录枚举接口，未新增数据库列或迁移，也未改前端。审查发现的项目 `uploads/`、`outputs/` 与会话别名冲突由 `ab26a50` 修复，项目区路径统一为 `/workspace/...`；该修复保留原 T11 标签，不移动已发布回退点。回退时先撤销依赖它的 T12 页面接入，再按 `git revert -m 1 sdd/001/t11` 撤销。旧会话文件接口保持兼容；`.valet` 受限规则属于访问边界修复，如单独撤销须同步核对其他会话文件的可见性。
