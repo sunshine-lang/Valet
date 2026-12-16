@@ -12,7 +12,6 @@ import type {
   Step,
   StreamEvent,
   ToolInfo,
-  Usage,
   WorkspaceFile,
 } from './types'
 
@@ -198,7 +197,6 @@ export const api = {
     }),
   listTools: () => request<ToolInfo[]>('/api/tools'),
   listProviders: () => request<ProviderInfo[]>('/api/providers'),
-  usageToday: () => request<Usage>('/api/usage/today'),
   listSchedules: () => request<ScheduledTask[]>('/api/schedules'),
   createSchedule: (body: Omit<ScheduledTask, 'id' | 'next_run_at' | 'last_run_at' | 'last_session_id' | 'created_at'>) =>
     request<ScheduledTask>('/api/schedules', { method: 'POST', body: JSON.stringify(body) }),

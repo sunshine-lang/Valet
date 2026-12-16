@@ -2,11 +2,10 @@ import base64
 import binascii
 import shutil
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import unquote
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
@@ -27,7 +26,6 @@ from agent_api.agent.runs import (
 )
 from agent_api.agent.settings import AgentSettings, ThinkingEffort, default_system_prompt
 from agent_api.agent.writes import list_write_receipts
-from agent_api.config import get_settings
 from agent_api.db import Database
 from agent_api.llm import MODEL_CATALOG
 from agent_api.llm.openai_compat import model_client, model_error
@@ -780,31 +778,6 @@ async def list_models() -> list[dict[str, Any]]:
         }
         for m in MODEL_CATALOG
     ]
-
-
-@router.get("/usage/today")
-async def usage_today(db: DbSession) -> dict[str, Any]:
-    tz = ZoneInfo(get_settings().display_timezone)
-    start_local = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
-    # 转成 UTC 再比较：SQLite 存的是不带时区的 UTC 时间
-    start = start_local.astimezone(UTC)
-    end = start + timedelta(days=1)
-    row = (
-        await db.execute(
-            select(
-                func.count(Run.id),
-                func.coalesce(func.sum(Run.input_tokens), 0),
-                func.coalesce(func.sum(Run.output_tokens), 0),
-                func.coalesce(func.sum(Run.cost_cny), 0.0),
-            ).where(Run.started_at >= start, Run.started_at < end)
-        )
-    ).one()
-    return {
-        "runs": row[0],
-        "input_tokens": row[1],
-        "output_tokens": row[2],
-        "cost_cny": float(row[3]),
-    }
 
 
 # ---------- 定时任务 ----------
