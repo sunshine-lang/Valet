@@ -8,7 +8,7 @@
 
 第一阶段 T01–T05 已集成，待用户体验评审。可查看[首页与导航](001-valet-workspace/evidence/t01-t02/README.md)、[设置、外观与快捷键](001-valet-workspace/evidence/t03-t04/README.md)及[模型连接与配置](001-valet-workspace/evidence/t05/README.md)的实测记录。
 
-第二阶段已完成 [T06 草稿](001-valet-workspace/evidence/t06/README.md)、[T07 输入与发送](001-valet-workspace/evidence/t07/README.md)、[T08 中途控制](001-valet-workspace/evidence/t08/README.md)和 [T09 消息与详情](001-valet-workspace/evidence/t09/README.md)。本地真实模型通过两轮只读验证，原百炼连接鉴权失败。当前 9 / 18 项，待用户体验评审。下一阶段从 T10、T11 开始。
+第二阶段已完成 [T06 草稿](001-valet-workspace/evidence/t06/README.md)、[T07 输入与发送](001-valet-workspace/evidence/t07/README.md)、[T08 中途控制](001-valet-workspace/evidence/t08/README.md)和 [T09 消息与详情](001-valet-workspace/evidence/t09/README.md)。第三阶段已完成 [T10 标签容器](001-valet-workspace/evidence/t10/README.md)。本地真实模型通过两轮只读验证，原百炼连接鉴权失败。当前 10 / 18 项，待用户体验评审。下一阶段从 T11 查找与访问边界开始。
 
 | 需要回答的问题 | 阅读入口 |
 | --- | --- |
