@@ -22,7 +22,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import ReasoningStep from '@/components/ReasoningStep.vue'
 import RunActivity from '@/components/RunActivity.vue'
 import ToolCallCard from '@/components/ToolCallCard.vue'
-import RunPanel from '@/components/RunPanel.vue'
+import WorkspacePanel from '@/components/WorkspacePanel.vue'
 import { useSidebar } from '@/components/ui/sidebar'
 import { Button } from '@/components/ui/button'
 import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker'
@@ -40,10 +40,12 @@ import { canSuggest } from '@/lib/composerState'
 import { STOP_REASON_LABELS } from '@/lib/format'
 import { composing } from '@/lib/shortcuts'
 import { effortLabel } from '@/lib/modelConfig'
+import { NEW_SESSION_KEY, activeTab } from '@/lib/workspaceTabs'
 import type { AgentConfig, Attachment, Message as ChatMessage, ToolInfo, WriteReceipt } from '@/lib/types'
 import { useAgentConfigStore } from '@/stores/agentConfig'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
+import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 
 const route = useRoute()
 const router = useRouter()
@@ -70,10 +72,7 @@ const { temporarilyCollapsed, open: sidebarOpen, openMobile } = useSidebar()
 const twoColumns = useMediaQuery('(680px <= width < 944px)')
 const stacked = useMediaQuery('(width < 680px)')
 const history = ref<InstanceType<typeof MessageScrollerProvider>>()
-const expanded = ref(false)
-const traceRunId = ref<string | null>(null)
-const selectedRun = computed(() => traceRunId.value ? chat.runsById[traceRunId.value] : undefined)
-let returnFocus: HTMLElement | null = null
+const tabs = useWorkspaceTabsStore()
 const agentName = computed(() => sessions.agentName)
 const modelReady = computed(() => sessions.llmConfigured === true && sessions.backendOnline === true && !!agentConfig.value)
 
@@ -91,6 +90,17 @@ const composerPlaceholder = computed(() => {
 })
 
 const sessionId = computed(() => (route.params.id as string | undefined) ?? null)
+const sessionKey = computed(() => sessionId.value ?? NEW_SESSION_KEY)
+const panel = computed(() => tabs.panelFor(sessionKey.value))
+const panelOpen = computed(() => panel.value.open)
+const activeRunTabId = computed(() => {
+  const tab = activeTab(panel.value)
+  return tab?.kind === 'run' ? (tab.runId ?? null) : null
+})
+const conversationStyle = computed(() => {
+  if (stacked.value || !panelOpen.value || panel.value.expanded || panel.value.width == null) return undefined
+  return { gridTemplateColumns: `minmax(0, 1fr) min(${panel.value.width}px, 52%)` }
+})
 const input = ref(chat.draftFor(sessionId.value))
 const title = computed(() => chat.recentSessions.find((s) => s.id === sessionId.value)?.title ?? '新对话')
 const isEmpty = computed(() => !sessionId.value && chat.messages.length === 0)
@@ -102,9 +112,6 @@ watch(
   sessionId,
   (id) => {
     input.value = chat.draftFor(id)
-    traceRunId.value = null
-    expanded.value = false
-    returnFocus = null
     if (id) chat.open(id)
     else chat.reset()
   },
@@ -248,44 +255,46 @@ function hasActivityBody(g: RunGroup) {
     || (!!chat.thinking && chat.thinking.runId === g.run?.id)
 }
 
-function openTrace(runId: string, event: MouseEvent) {
-  if (runId === traceRunId.value) return closeTrace()
+function openRun(runId: string) {
   if (chat.runsById[runId]?.session_id !== sessionId.value) return
-  returnFocus = document.activeElement instanceof HTMLTextAreaElement
-    ? document.activeElement : event.currentTarget as HTMLElement
-  traceRunId.value = runId
+  tabs.openRun(sessionKey.value, runId, roundNumbers.value.get(runId) ?? 0)
 }
 
-function closeTrace() {
-  traceRunId.value = null
-  expanded.value = false
-  const target = returnFocus
-  returnFocus = null
-  nextTick(() => {
-    if (target?.isConnected) target.focus({ preventScroll: true })
-    else composer.value?.focus()
-  })
+function togglePanel() {
+  tabs.toggle(sessionKey.value)
 }
 
-watch([traceRunId, twoColumns], ([id, narrow]) => {
-  temporarilyCollapsed.value = !!id && narrow
+function collapsePanel(refocus = false) {
+  tabs.collapse(sessionKey.value)
+  if (refocus) {
+    nextTick(() => document.querySelector<HTMLElement>('[data-panel-toggle]')?.focus({ preventScroll: true }))
+  }
+}
+
+watch([panelOpen, twoColumns], ([open, narrow]) => {
+  temporarilyCollapsed.value = open && narrow
 })
 // 收窄后保持被查看的回复可见。后续事件刷新不触发跳转，仍可自由上翻。
-watch([traceRunId, stacked, expanded], ([id]) => {
-  if (id && id !== latestRunId.value) history.value?.scrollToMessage('reply-' + id, { align: 'nearest' })
+watch([activeRunTabId, panelOpen, stacked], ([id, open]) => {
+  if (open && id && id !== latestRunId.value) history.value?.scrollToMessage('reply-' + id, { align: 'nearest' })
 }, { flush: 'post' })
+watch(() => panel.value.expanded, (expanded) => {
+  if (expanded && activeRunTabId.value && activeRunTabId.value !== latestRunId.value) {
+    history.value?.scrollToMessage('reply-' + activeRunTabId.value, { align: 'nearest' })
+  }
+})
 watch(sidebarOpen, open => {
-  if (open && twoColumns.value && selectedRun.value) closeTrace()
+  if (open && twoColumns.value && panelOpen.value) tabs.collapse(sessionKey.value)
 })
 onBeforeUnmount(() => { temporarilyCollapsed.value = false })
 
 useEventListener('keydown', event => {
-  if (event.key !== 'Escape' || !selectedRun.value || event.defaultPrevented || composing(event) ||
+  if (event.key !== 'Escape' || !panelOpen.value || event.defaultPrevented || composing(event) ||
       event.repeat || openMobile.value || route.query.settings ||
       document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
   event.preventDefault()
-  if (expanded.value) expanded.value = false
-  else closeTrace()
+  if (panel.value.expanded) tabs.setExpanded(sessionKey.value, false)
+  else collapsePanel(true)
 })
 
 const skillTitles = computed(() => new Map(catalogSkills.value.map(skill => [skill.name, skill.title])))
@@ -300,6 +309,8 @@ async function submit(text?: string, files: (File | Attachment)[] = [], skills: 
   if (!sending) return
   if (!sessionId.value && chat.sessionId) {
     const id = chat.sessionId
+    // 首发建立会话后，右侧栏标签跟随到真实会话，不留在临时键下。
+    tabs.migrate(NEW_SESSION_KEY, id)
     await router.replace(`/c/${id}`)
     await nextTick()
     if (sessionId.value === id) composer.value?.focus()
@@ -316,14 +327,15 @@ function applySuggestion(prompt: string) {
 </script>
 
 <template>
-  <div class="conversation" :class="{ split: selectedRun, expanded: selectedRun && expanded }">
+  <div class="conversation" :class="{ split: panelOpen, expanded: panelOpen && panel.expanded }" :style="conversationStyle">
     <section class="flex min-h-0 min-w-0 flex-col" aria-label="主对话">
       <PageHeader :title="isEmpty ? undefined : title" :home-label="agentName">
         <template #actions>
-          <Button v-if="latestRunId" variant="ghost" size="icon-sm" class="text-muted-foreground"
-            :aria-expanded="!!selectedRun" :aria-label="selectedRun ? '收起本轮详情' : '打开最近一轮详情'"
-            :title="selectedRun ? '收起本轮详情' : '打开最近一轮详情'" @mousedown.prevent
-            @click="selectedRun ? closeTrace() : openTrace(chat.activeRunId ?? latestRunId, $event)">
+          <Button
+            variant="ghost" size="icon-sm" class="text-muted-foreground" data-panel-toggle
+            :aria-expanded="panelOpen" :aria-label="panelOpen ? '收起右侧栏' : '打开右侧栏'"
+            :title="panelOpen ? '收起右侧栏' : '打开右侧栏'"
+            @mousedown.prevent @click="togglePanel">
             <PanelRightIcon />
           </Button>
         </template>
@@ -374,10 +386,11 @@ function applySuggestion(prompt: string) {
                         >
                           <template #actions>
                             <Button variant="ghost" size="xs" class="shrink-0 text-muted-foreground"
-                              :aria-expanded="group.run.id === traceRunId" :aria-controls="group.run.id === traceRunId ? 'run-panel' : undefined"
+                              :aria-expanded="panelOpen && activeRunTabId === group.run.id"
                               :aria-label="'第 ' + roundNumbers.get(group.run.id) + ' 轮详情'"
-                              @mousedown.prevent @click="openTrace(group.run.id, $event)">
-                              <ActivityIcon />{{ group.run.id === traceRunId ? '收起详情' : '本轮详情' }}
+                              :aria-controls="panelOpen && activeRunTabId === group.run.id ? 'tab-content-run:' + group.run.id : undefined"
+                              @mousedown.prevent @click="openRun(group.run.id)">
+                              <ActivityIcon />本轮详情
                             </Button>
                           </template>
                           <template v-for="message in group.assistant" :key="message.id">
@@ -596,8 +609,7 @@ function applySuggestion(prompt: string) {
         </div>
       </div>
     </section>
-    <RunPanel v-if="selectedRun" :key="selectedRun.id" :run="selectedRun" :number="roundNumbers.get(selectedRun.id)!"
-      :expanded="expanded" @resize="expanded = !expanded" @close="closeTrace" />
+    <WorkspacePanel v-if="panelOpen" :key="sessionKey" :session-key="sessionKey" @collapse="collapsePanel(true)" />
   </div>
 </template>
 
@@ -615,7 +627,7 @@ function applySuggestion(prompt: string) {
 .conversation.expanded {
   grid-template-columns: minmax(min(315px, 48%), 35%) minmax(0, 1fr);
 }
-.conversation :deep(#run-panel) { border-left: 1px solid var(--border); }
+.conversation :deep(#workspace-panel) { border-left: 1px solid var(--border); }
 .chat-input {
   max-height: max(110px, 65%);
   overflow-y: auto;
@@ -626,7 +638,7 @@ function applySuggestion(prompt: string) {
 @media (width < 680px) {
   .conversation.split { grid-template: minmax(0, 1fr) 43% / minmax(0, 1fr); }
   .conversation.expanded { grid-template-rows: minmax(min(210px, 56%), 34%) minmax(0, 1fr); }
-  .conversation :deep(#run-panel) { border-left: none; border-top: 1px solid var(--border); }
+  .conversation :deep(#workspace-panel) { border-left: none; border-top: 1px solid var(--border); }
 }
 @media (width < 680px) and (height < 500px) {
   .conversation.split { grid-template-rows: minmax(0, 1fr) 33%; }
