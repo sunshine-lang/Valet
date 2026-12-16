@@ -1,0 +1,12 @@
+--- a/services/agent-api/src/agent_api/agent/loop.py
++++ b/services/agent-api/src/agent_api/agent/loop.py
+@@ -344,6 +344,9 @@
+         while True:
+             s.cancellation.check()
+             if s.run.llm_calls >= s.settings.max_steps:
++                # Spike only. Flush already queued messages before the tool-free last call.
++                while await self._absorb_steering(s):
++                    pass
+                 await self._guardrail_stop(s, "max_steps", f"已达到最大步数 {s.settings.max_steps}")
+                 await self._call_llm(s, with_tools=False, note=MAX_STEPS_NOTE)
+                 return _Outcome("completed", "max_steps")

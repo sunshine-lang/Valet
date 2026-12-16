@@ -1,0 +1,16 @@
+--- a/services/agent-api/src/agent_api/agent/loop.py
++++ b/services/agent-api/src/agent_api/agent/loop.py
+@@ -453,6 +453,13 @@
+                 "gen_ai.usage.output_tokens": result.output_tokens,
+             },
+         )
++        # Spike only. Retain the raw reply above; collapse only identical calls inside this batch.
++        by_id = {}
++        for call in result.tool_calls:
++            if call.id in by_id and by_id[call.id] != call:
++                raise ValueError("Conflicting calls for one ID")
++            by_id[call.id] = call
++        result.tool_calls = list(by_id.values())
+         await self._append_message(
+             s,
+             role="assistant",
