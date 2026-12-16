@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ActivityIcon, ExternalLinkIcon, Maximize2Icon, Minimize2Icon, XIcon } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import TraceTimeline from '@/components/TraceTimeline.vue'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
@@ -8,8 +8,14 @@ import { effortLabel } from '@/lib/modelConfig'
 import type { Run } from '@/lib/types'
 import { useTraceStore } from '@/stores/traces'
 
-const props = defineProps<{ run: Run; number: number; expanded: boolean }>()
-const emit = defineEmits<{ close: []; resize: [] }>()
+const props = withDefaults(defineProps<{
+  run: Run
+  number: number
+  expanded?: boolean
+  embedded?: boolean
+  scrollTop?: number
+}>(), { expanded: false, embedded: false, scrollTop: 0 })
+const emit = defineEmits<{ close: []; resize: []; scroll: [top: number] }>()
 const traces = useTraceStore()
 const trace = computed(() => {
   const entry = traces.traces[props.run.id]
@@ -19,6 +25,8 @@ const config = computed(() => trace.value?.run.config_snapshot ?? props.run.conf
 const loading = ref(false)
 const failed = ref(false)
 const retry = ref(0)
+const body = ref<HTMLElement | null>(null)
+let restoring = false
 
 // 切换轮次或收到终态后重新核对。页面状态只由当前请求更新。
 watch([() => props.run.id, () => props.run.status, retry], async ([id], _, onCleanup) => {
@@ -34,11 +42,27 @@ watch([() => props.run.id, () => props.run.status, retry], async ([id], _, onCle
     if (current) loading.value = false
   }
 }, { immediate: true })
+
+async function restoreScroll() {
+  if (!body.value || props.scrollTop <= 0) return
+  restoring = true
+  body.value.scrollTop = props.scrollTop
+  await nextTick()
+  restoring = false
+}
+
+function onScroll() {
+  if (restoring) return
+  emit('scroll', body.value?.scrollTop ?? 0)
+}
+
+onMounted(restoreScroll)
+watch(() => [props.run.id, trace.value?.steps.length, loading.value], () => { void restoreScroll() })
 </script>
 
 <template>
-  <aside id="run-panel" class="flex min-h-0 min-w-0 flex-col bg-background" aria-label="本轮详情" :data-run-id="run.id">
-    <header class="flex h-(--workspace-header-height) shrink-0 items-center gap-1 border-b px-2">
+  <aside id="run-panel" class="flex min-h-0 min-w-0 flex-1 flex-col bg-background" aria-label="本轮详情" :data-run-id="run.id">
+    <header v-if="!embedded" class="flex h-(--workspace-header-height) shrink-0 items-center gap-1 border-b px-2">
       <h2 class="mr-auto flex min-w-0 items-center gap-2 truncate px-2 text-[13px] font-medium">
         <ActivityIcon class="size-4 shrink-0" />第 {{ number }} 轮详情
       </h2>
@@ -55,8 +79,9 @@ watch([() => props.run.id, () => props.run.status, retry], async ([id], _, onCle
         <XIcon />
       </Button>
     </header>
-    <div tabindex="0" role="region" aria-label="运行数据"
-      class="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
+    <div ref="body" tabindex="0" role="region" aria-label="运行数据"
+      class="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      @scroll="onScroll">
       <div class="space-y-2 wrap-anywhere">
         <p class="line-clamp-3 text-[13px] leading-5" :title="run.input_text">{{ run.input_text }}</p>
         <p class="text-xs leading-5 text-muted-foreground">

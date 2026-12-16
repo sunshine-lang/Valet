@@ -37,12 +37,14 @@ import type { ChatSession } from '@/lib/types'
 import { useChatStore } from '@/stores/chat'
 import { useSessionsStore } from '@/stores/sessions'
 import { useTraceStore } from '@/stores/traces'
+import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 
 const route = useRoute()
 const router = useRouter()
 const sessions = useSessionsStore()
 const chat = useChatStore()
 const traces = useTraceStore()
+const workspaceTabs = useWorkspaceTabsStore()
 const { isMobile, openMobile, setOpenMobile, toggleSidebar } = useSidebar()
 const openSettings = useOpenSettings()
 const commandLabel = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
@@ -110,6 +112,7 @@ async function removeSession() {
   try {
     await sessions.remove(session.id)
     chat.forgetSession(session.id)
+    workspaceTabs.forget(session.id)
     pendingDelete.value = null
     if (route.name === 'chat' && route.params.id === session.id) await router.push('/')
   } catch {
