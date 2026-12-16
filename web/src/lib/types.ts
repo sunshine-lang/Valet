@@ -244,13 +244,6 @@ export interface ScheduledTask {
   created_at: string
 }
 
-export interface Usage {
-  runs: number
-  input_tokens: number
-  output_tokens: number
-  cost_cny: number
-}
-
 export type StreamEvent =
   | { event: 'input.received'; data: InputReceipt }
   | { event: 'run.started'; data: { run: Run; user_message: Message } }

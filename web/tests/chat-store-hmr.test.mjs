@@ -38,7 +38,7 @@ for (const switchAway of [false, true]) {
     const run = { id: 'r1', session_id: 'first', status: 'running' }
     const step = { id: 's1', run_id: run.id, status: 'running' }
     const chat = loadStore(source, undefined, {
-      useSessionsStore: () => ({ refresh() {}, refreshUsage() {} }),
+      useSessionsStore: () => ({ refresh() {} }),
       useTraceStore: () => ({
         upsertRun: (r) => recorded.push([r.id, r.status]),
         upsertStep: (s) => recorded.push([s.id, s.status]),

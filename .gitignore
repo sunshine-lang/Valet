@@ -22,3 +22,6 @@ dist/
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Local Spike outputs may contain provider responses.
+/evals/results/

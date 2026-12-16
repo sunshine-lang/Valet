@@ -42,7 +42,7 @@ export function store(api, extra = {}) {
   setActivePinia(createPinia())
   return loadStore(source, undefined, {
     api: { async listFiles() { return { files: [] } }, ...api },
-    useSessionsStore: () => ({ refresh() {}, refreshUsage() {} }),
+    useSessionsStore: () => ({ refresh() {} }),
     useTraceStore: () => ({ upsertRun() {}, upsertStep() {} }),
     ...extra,
   })()
