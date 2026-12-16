@@ -825,7 +825,12 @@ class AgentRunner:
                 path = s.ctx.workspace.locate(args.path).virtual
                 s.ctx.workspace.read_paths.add(path)
                 s.ctx.read_versions[path] = proof
-            if matched.choice == "session" and decision.action_class:
+            # 只有项目内动作可以写入会话授权；项目外路径始终逐次确认。
+            if (
+                matched.choice == "session"
+                and decision.action_class
+                and not decision.outside
+            ):
                 await self._remember_grant(s, decision.action_class)
             permit_outside = decision.outside
 

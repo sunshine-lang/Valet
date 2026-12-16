@@ -53,3 +53,32 @@ def test_project_file_is_allowed_and_outside_file_asks(tmp_path):
     assert outside.action == "confirm"
     assert outside.action_class == "read"
     assert outside.outside
+
+
+def test_session_grants_never_cover_outside_paths(tmp_path):
+    session_id = uuid.uuid4()
+    workspace = Workspace.open(tmp_path, session_id)
+    ctx = ToolContext(session_id=session_id, run_id=session_id, workspace=workspace)
+    guard = Guardrails(["read_file", "write_file"], grants={"read", "write"})
+
+    inside = guard.before_tool_call(
+        WriteFile(), WriteFile.Args(path="notes.md", content="hi"), ctx
+    )
+    assert inside.action == "allow"
+
+    outside_file = tmp_path.parent / f"outside-{session_id}.txt"
+    outside_file.write_text("旧稿")
+    outside_path = str(outside_file)
+    for tool, args in (
+        (ReadFile(), ReadFile.Args(path="/etc/passwd")),
+        (WriteFile(), WriteFile.Args(path=outside_path, content="x")),
+    ):
+        decision = guard.before_tool_call(tool, args, ctx)
+        assert decision.action == "confirm", tool.name
+        assert decision.outside, tool.name
+
+    full = Guardrails(["read_file", "write_file"], grants={"read", "write"}, mode="full")
+    allowed = full.before_tool_call(
+        WriteFile(), WriteFile.Args(path=outside_path, content="x"), ctx
+    )
+    assert allowed.action == "allow" and allowed.outside

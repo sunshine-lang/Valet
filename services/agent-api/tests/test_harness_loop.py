@@ -204,3 +204,43 @@ async def test_reused_call_id_in_next_turn_does_not_skip_tool(client, fake_llm):
     assert (
         next(item["output"]["result"] for item in second_steps if item["type"] == "tool_call") == 30
     )
+
+
+async def test_session_grant_does_not_cover_outside_paths(client, fake_llm, tmp_path):
+    """点过「本会话允许」后，新的项目外路径仍要逐次确认。"""
+    sid = await new_session(client)
+    first = tmp_path / "outside-first.txt"
+    second = tmp_path / "outside-second.txt"
+    first.write_text("甲")
+    second.write_text("乙")
+    fake_llm.script(
+        call("read_file", {"path": str(first)}, "read-first"),
+        call("read_file", {"path": str(second)}, "read-second"),
+        call("write_file", {"path": "inside.md", "content": "项目内"}, "inside"),
+        text("完成"),
+    )
+
+    events = await send(client, sid, "读取两个项目外文件并写项目内文件")
+    run = finished_run(events)
+    assert run["status"] == "awaiting_confirmation"
+    first_card = next(data for name, data in events if name == "confirmation.required")
+    assert first_card["tool_call_id"] == "read-first"
+
+    response = await client.post(
+        f"/api/runs/{run['id']}/confirm",
+        json={"tool_call_id": "read-first", "choice": "session"},
+    )
+    events = parse_sse(response.raise_for_status().text)
+    run = finished_run(events)
+    # 会话授权没有覆盖项目外路径：第二个文件仍需确认。
+    assert run["status"] == "awaiting_confirmation"
+    second_card = next(data for name, data in events if name == "confirmation.required")
+    assert second_card["tool_call_id"] == "read-second"
+
+    response = await client.post(
+        f"/api/runs/{run['id']}/confirm",
+        json={"tool_call_id": "read-second", "choice": "once"},
+    )
+    events = parse_sse(response.raise_for_status().text)
+    assert finished_run(events)["status"] == "completed"
+    assert any(name == "confirmation.required" for name, _ in events) is False

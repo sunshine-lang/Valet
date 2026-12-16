@@ -41,7 +41,10 @@ class Guardrails:
         verdict = classify(tool, args, workspace, self.mode)
         if verdict.kind == "block":
             return Decision("block", verdict.reason)
-        if verdict.kind == "confirm" and verdict.action_class not in self.grants:
+        if verdict.kind == "confirm" and (
+            # 项目外路径每次都单独确认，会话授权只覆盖项目内的同类动作。
+            verdict.outside or verdict.action_class not in self.grants
+        ):
             return Decision("confirm", verdict.reason, verdict.action_class, verdict.outside)
         if verdict.outside:
             return Decision("allow", action_class=verdict.action_class, outside=True)
