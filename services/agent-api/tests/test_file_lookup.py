@@ -66,19 +66,23 @@ async def test_search_before_first_send_lists_project_without_creating_session(
     assert data["truncated"] is False
 
     paths = {item["path"] for item in data["items"]}
-    assert {"/review.md", "/docs/review-guide.md", "/review-assets"} <= paths
-    assert "/review-assets/cover.txt" in paths
+    assert {
+        "/workspace/review.md",
+        "/workspace/docs/review-guide.md",
+        "/workspace/review-assets",
+    } <= paths
+    assert "/workspace/review-assets/cover.txt" in paths
     for item in data["items"]:
         assert item["zone"] == "workspace"
         assert item["session_id"] is None
-    directory = next(item for item in data["items"] if item["path"] == "/review-assets")
+    directory = next(item for item in data["items"] if item["path"] == "/workspace/review-assets")
     assert directory["kind"] == "dir" and directory["size"] == 0
     joined = " ".join(paths)
     for hidden in (".env", ".git", "node_modules", "private.key", "linked-review", ".valet"):
         assert hidden not in joined
 
     by_path = (await client.get("/api/files/search", params={"q": "docs/review"})).json()
-    assert [item["path"] for item in by_path["items"]] == ["/docs/review-guide.md"]
+    assert [item["path"] for item in by_path["items"]] == ["/workspace/docs/review-guide.md"]
 
     secret = (await client.get("/api/files/search", params={"q": "secret"})).json()
     assert secret["items"] == []
@@ -108,7 +112,7 @@ async def test_search_distinguishes_same_name_and_scopes_session_files(client, r
     assert data["zones"] == ["workspace", "uploads", "outputs"]
     rows = [(item["zone"], item["path"], item["session_id"]) for item in data["items"]]
     assert rows == [
-        ("workspace", "/report.md", None),
+        ("workspace", "/workspace/report.md", None),
         ("uploads", "/uploads/report.md", sid),
         ("outputs", "/outputs/report.md", sid),
     ]
@@ -136,10 +140,79 @@ async def test_search_distinguishes_same_name_and_scopes_session_files(client, r
         assert got.status_code == 200, path
         return got.content.decode()
 
-    assert await body(sid, "/report.md") == "项目报告"
+    assert await body(sid, "/workspace/report.md") == "项目报告"
     assert await body(sid, "/uploads/report.md") == "上传报告"
     assert await body(sid, "/outputs/report.md") == "生成报告"
     assert await body(other, "/outputs/report.md") == "B 的报告"
+
+
+async def test_workspace_paths_never_collide_with_session_zone_aliases(client, root):
+    # 项目本身也可以有 uploads/ 和 outputs/；它们不能与会话别名共用一个路径。
+    put(root, "uploads/same.txt", "PROJECT UPLOAD")
+    put(root, "outputs/same.txt", "PROJECT OUTPUT")
+    sid = await new_session(client)
+    await upload(client, sid, "same.txt", "SESSION UPLOAD")
+    put(root, f".valet/sessions/{sid}/outputs/same.txt", "SESSION OUTPUT")
+
+    data = (
+        await client.get("/api/files/search", params={"q": "same.txt", "session_id": sid})
+    ).json()
+    rows = [(item["zone"], item["path"]) for item in data["items"]]
+    assert rows == [
+        ("workspace", "/workspace/outputs/same.txt"),
+        ("workspace", "/workspace/uploads/same.txt"),
+        ("uploads", "/uploads/same.txt"),
+        ("outputs", "/outputs/same.txt"),
+    ]
+    assert len({path for _, path in rows}) == 4
+
+    expected = {
+        "/workspace/uploads/same.txt": "PROJECT UPLOAD",
+        "/workspace/outputs/same.txt": "PROJECT OUTPUT",
+        "/uploads/same.txt": "SESSION UPLOAD",
+        "/outputs/same.txt": "SESSION OUTPUT",
+    }
+    for path, content in expected.items():
+        response = await client.get(
+            f"/api/sessions/{sid}/files/content", params={"path": path}
+        )
+        assert response.status_code == 200, path
+        assert response.content.decode() == content
+
+    for zone in ("uploads", "outputs"):
+        project = (
+            await client.get(
+                "/api/files/browse",
+                params={"path": f"/workspace/{zone}", "session_id": sid},
+            )
+        ).json()
+        assert project["zone"] == "workspace"
+        assert project["path"] == f"/workspace/{zone}"
+        assert [entry["path"] for entry in project["entries"]] == [
+            f"/workspace/{zone}/same.txt"
+        ]
+
+        session = (
+            await client.get(
+                "/api/files/browse", params={"path": f"/{zone}", "session_id": sid}
+            )
+        ).json()
+        assert session["zone"] == zone
+        assert session["path"] == f"/{zone}"
+        assert [entry["path"] for entry in session["entries"]] == [f"/{zone}/same.txt"]
+
+    pre_session = (await client.get("/api/files/search", params={"q": "same.txt"})).json()
+    assert [item["path"] for item in pre_session["items"]] == [
+        "/workspace/outputs/same.txt",
+        "/workspace/uploads/same.txt",
+    ]
+    project_before_send = (
+        await client.get("/api/files/browse", params={"path": "/workspace/uploads"})
+    ).json()
+    assert project_before_send["zone"] == "workspace"
+    assert [entry["path"] for entry in project_before_send["entries"]] == [
+        "/workspace/uploads/same.txt"
+    ]
 
 
 async def test_search_and_browse_reject_unknown_session_without_creating(client, root):
@@ -188,7 +261,7 @@ async def test_browse_lists_project_directories_and_hides_restricted(client, roo
     resp = await client.get("/api/files/browse")
     assert resp.status_code == 200
     data = resp.json()
-    assert data["path"] == "/"
+    assert data["path"] == "/workspace"
     assert data["zone"] == "workspace"
     assert data["session_id"] is None
     names = [entry["name"] for entry in data["entries"]]
@@ -199,7 +272,7 @@ async def test_browse_lists_project_directories_and_hides_restricted(client, roo
     docs = next(entry for entry in data["entries"] if entry["name"] == "docs")
     assert docs == {
         "name": "docs",
-        "path": "/docs",
+        "path": "/workspace/docs",
         "zone": "workspace",
         "kind": "dir",
         "size": 0,
@@ -207,11 +280,11 @@ async def test_browse_lists_project_directories_and_hides_restricted(client, roo
     }
     nested = (await client.get("/api/files/browse", params={"path": "/docs"})).json()
     assert [entry["name"] for entry in nested["entries"]] == ["deep", "guide.md"]
-    assert nested["entries"][1]["path"] == "/docs/guide.md"
+    assert nested["entries"][1]["path"] == "/workspace/docs/guide.md"
     alias = (await client.get("/api/files/browse", params={"path": "/workspace/docs"})).json()
-    assert alias["path"] == "/docs"
+    assert alias["path"] == "/workspace/docs"
     slash = (await client.get("/api/files/browse", params={"path": "/workspace"})).json()
-    assert slash["path"] == "/"
+    assert slash["path"] == "/workspace"
 
 
 async def test_browse_session_zones_show_only_accepted_uploads(client, root):
@@ -325,10 +398,10 @@ async def test_search_ranks_case_insensitively_and_limits(client, root):
     assert resp.status_code == 200
     data = resp.json()
     assert [item["path"] for item in data["items"]] == [
-        "/guide.md",
-        "/sub/guide.md",
-        "/guide.md.bak",
-        "/my-guide.md",
+        "/workspace/guide.md",
+        "/workspace/sub/guide.md",
+        "/workspace/guide.md.bak",
+        "/workspace/my-guide.md",
     ]
     assert data["total"] == 4
     assert data["truncated"] is False

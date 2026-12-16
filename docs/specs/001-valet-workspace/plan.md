@@ -105,6 +105,7 @@ T09 对每轮消息和工具结果按实际运行编号分组。详情使用同�
 - `GET /api/files/search` 查询参数 `q`（1–200 字符，去除首尾空白后不能为空）、可选 `session_id`、`limit`（1–100，默认 40）。返回 `query`、`intent`（`files` 或 `url`）、`session_id`、`zones`、`items`、`total`、`truncated`、`scanned`。
 - `GET /api/files/browse` 查询参数可选 `session_id`、`path`（默认 `/`，支持 `/workspace/...`、`/uploads`、`/outputs`）。返回规范化的 `path`、`zone`、`session_id` 与 `entries`。
 - 条目字段：`name`、`path`、`zone`（`workspace` / `uploads` / `outputs`）、`kind`（`file` / `dir`）、`size`、`session_id`（项目文件为 `null`）。同一名字在不同区域或会话下是不同条目，由 `(session_id, zone, 规范化 path)` 唯一确定。
+- 项目区一律返回 `/workspace/...`，`/` 仅作为项目根的浏览输入别名，响应统一规范化为 `/workspace`。项目自身的 `uploads/`、`outputs/` 分别写作 `/workspace/uploads/...`、`/workspace/outputs/...`，不会与会话上传和产物共用路径。
 - 可见范围：`workspace` 为共享项目根，总是可查；`uploads` 只包含当前会话已收件附件；`outputs` 只包含当前会话产物。没有 `session_id` 时只查项目区，搜索不创建会话、运行、消息或磁盘目录，也不调用模型。
 - 拒绝规则：`uploads` / `outputs` 在未建立会话时返回 403；路径穿越、项目外路径、符号链接、密钥文件、`.git` 与 `.valet` 内部数据返回 403「该路径不可访问」；不存在的目录 404，文件当目录浏览 400，未知会话 404「会话不存在」。`.valet` 同时从 `files/content` 与文件工具的读取范围排除，避免跨会话读取。
 - 搜索忽略大小写，按「名称完全相同、名称前缀、名称包含、路径包含」排序，同分按区域顺序与路径排序；目录也作为结果返回，`kind` 为 `dir`。最多扫描 20,000 个条目，超出或超过 `limit` 时 `truncated` 为真。
