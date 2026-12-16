@@ -7,7 +7,10 @@ from pathlib import Path
 
 MAX_READ_BYTES = 100_000
 MAX_WRITE_CHARS = 100_000
-SECRET_NAMES = frozenset({".git", ".env", "credentials.json", "id_rsa", "id_ed25519"})
+SECRET_NAMES = frozenset(
+    {".git", ".env", ".valet", "credentials.json", "id_rsa", "id_ed25519"}
+)
+DENY_MESSAGE = "密钥、.env、.git 和内部数据不能读写"
 SECRET_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx"})
 SKIP_LISTING = frozenset({".git", "node_modules", "__pycache__", ".venv", "dist", ".pnpm-store"})
 
@@ -67,7 +70,7 @@ class Workspace:
         if self._system_absolute(raw):
             target = Path(raw)
             if any(_secret(part) for part in target.parts):
-                return Location(raw, target, denied="密钥、.env 和 .git 不能读写")
+                return Location(raw, target, denied=DENY_MESSAGE)
             return Location(raw, target, outside=True)
         parts = self._normalize(raw)
         if parts is None:
@@ -203,12 +206,12 @@ class Workspace:
 
     def _inside(self, parts: list[str], virtual: str) -> Location:
         if any(_secret(part) for part in parts):
-            return Location(virtual, self.root, denied="密钥、.env 和 .git 不能读写")
+            return Location(virtual, self.root, denied=DENY_MESSAGE)
         return self._join(self.root, parts, virtual or "/")
 
     def _join(self, base: Path, parts: list[str], virtual: str, alias: str = "") -> Location:
         if any(_secret(part) for part in parts):
-            return Location(virtual, base, denied="密钥、.env 和 .git 不能读写", alias=alias)
+            return Location(virtual, base, denied=DENY_MESSAGE, alias=alias)
         current = base
         for part in parts:
             if len(part) > 200:

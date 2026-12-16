@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import binascii
 import shutil
@@ -14,6 +15,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_api import file_lookup
 from agent_api.agent.context import serialize_message
 from agent_api.agent.inbox import find_input, receipt_detail, serialize_receipt
 from agent_api.agent.runs import (
@@ -502,6 +504,66 @@ async def list_session_files(
             if entry["kind"] == "file":
                 files.append({**entry, "zone": zone})
     return {"files": files}
+
+
+def _workspace_root(request: Request) -> Path:
+    root = getattr(request.app.state, "workspace_root", None)
+    if root is None:
+        raise HTTPException(404, "没有文件目录")
+    return Path(root)
+
+
+@router.get("/files/search")
+async def search_files(
+    request: Request,
+    db: DbSession,
+    q: Annotated[str, Query(min_length=1, max_length=200)],
+    session_id: uuid.UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=file_lookup.MAX_LIMIT)] = file_lookup.DEFAULT_LIMIT,
+) -> dict[str, Any]:
+    text = q.strip()
+    if not text:
+        raise HTTPException(422, "请输入要查找的文件名或路径")
+    root = _workspace_root(request)
+    if session_id is not None and await db.get(ChatSession, session_id) is None:
+        raise HTTPException(404, "会话不存在")
+    accepted = await _accepted_uploads(db, session_id) if session_id else set()
+    workspace = Workspace(root, session_id)
+    try:
+        return await asyncio.to_thread(
+            file_lookup.search,
+            workspace,
+            session_id=str(session_id) if session_id else None,
+            query=text,
+            limit=limit,
+            accepted_uploads=accepted,
+        )
+    except file_lookup.LookupError as e:
+        raise HTTPException(e.status, e.detail) from e
+
+
+@router.get("/files/browse")
+async def browse_files(
+    request: Request,
+    db: DbSession,
+    path: Annotated[str, Query(max_length=500)] = "/",
+    session_id: uuid.UUID | None = None,
+) -> dict[str, Any]:
+    root = _workspace_root(request)
+    if session_id is not None and await db.get(ChatSession, session_id) is None:
+        raise HTTPException(404, "会话不存在")
+    accepted = await _accepted_uploads(db, session_id) if session_id else set()
+    workspace = Workspace(root, session_id)
+    try:
+        return await asyncio.to_thread(
+            file_lookup.browse,
+            workspace,
+            session_id=str(session_id) if session_id else None,
+            path=path,
+            accepted_uploads=accepted,
+        )
+    except file_lookup.LookupError as e:
+        raise HTTPException(e.status, e.detail) from e
 
 
 @router.get("/sessions/{session_id}/files/content")
