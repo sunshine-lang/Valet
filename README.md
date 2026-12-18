@@ -307,6 +307,7 @@ pnpm build
 
 ## 进一步阅读
 
+- [核心名词与编号对照](docs/CONCEPTS.md)
 - [Valet 前端改版规格、设计规范与开发计划（SDD）](docs/specs/README.md)
 - [SPIKE-001 任务完成度研究](docs/spikes/001/README.md)
 - [Agent 架构评审与 M-1 修复状态](docs/agent-architecture-review-2026-12-16.md)
