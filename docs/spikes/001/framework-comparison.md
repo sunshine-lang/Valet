@@ -2,6 +2,8 @@
 
 2026 年 12 月 12 日 · SPIKE-001 框架调研 · [Valet 主线 3a45acf](https://github.com/sunshine-lang/Valet/tree/3a45acff3a5d3fcb5733a4d826e55265a542e2c1)
 
+> **阅读提示**：文中代码链接指向 2026-12-12 的主线快照（固定 commit 与行号），仅用于还原当时的研究现场。当前代码已变化，行号与实现请以工作区当前版本为准。
+
 [上次的 30 个案例](README.md) · [任务原文](../../../evals/cases.jsonl) · [边界实验](boundaries.jsonl) · [上次分组数据](summary.json)
 
 **建议继续使用 Valet 当前的执行流程。先让用户每条要求都能找回来，再保护写入操作，最后让系统能判断文件是否合格。** 这些能力也决定其他开发者接入工具后能否放心使用。
