@@ -307,6 +307,7 @@ pnpm build
 
 ## 进一步阅读
 
+- [接手指南（新工程师第一站）](docs/ONBOARDING.md)
 - [核心名词与编号对照](docs/CONCEPTS.md)
 - [Valet 前端改版规格、设计规范与开发计划（SDD）](docs/specs/README.md)
 - [SPIKE-001 任务完成度研究](docs/spikes/001/README.md)
