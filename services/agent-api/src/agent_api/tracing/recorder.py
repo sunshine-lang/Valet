@@ -5,7 +5,6 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_api.models import Run, Step, as_utc, utcnow
-from agent_api.tracing.exporter import TraceExporter
 
 Emit = Callable[[str, dict[str, Any]], Awaitable[None]]
 
@@ -64,11 +63,10 @@ def serialize_run(run: Run) -> dict[str, Any]:
 class TraceRecorder:
     """把每一步写进数据库、累加到运行汇总，并实时推送给前端。"""
 
-    def __init__(self, db: AsyncSession, run: Run, emit: Emit, exporter: TraceExporter) -> None:
+    def __init__(self, db: AsyncSession, run: Run, emit: Emit) -> None:
         self.db = db
         self.run = run
         self.emit = emit
-        self.exporter = exporter
         self._seq = 0
         self.open_steps: dict[str, Step] = {}
 
@@ -135,7 +133,6 @@ class TraceRecorder:
         self.open_steps.pop(str(step.id), None)
         await self.db.commit()
         await self.emit("step.completed", serialize_step(step))
-        await self.exporter.on_step_end(self.run, step)
         return step
 
     async def finish_run(
@@ -149,4 +146,3 @@ class TraceRecorder:
             self.run.duration_ms = _ms_between(self.run.started_at, self.run.ended_at)
         await self.db.commit()
         await self.emit("run.finished", serialize_run(self.run))
-        await self.exporter.on_run_end(self.run)

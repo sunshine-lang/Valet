@@ -19,7 +19,6 @@ from agent_api.skills import resolve_skills_dir, resolve_user_skills_dir
 from agent_api.tools import ToolRegistry, default_registry
 from agent_api.tools.mcp_stdio import connected_registry
 from agent_api.tools.processes import ProcessManager
-from agent_api.tracing import NoopExporter, TraceExporter
 from agent_api.uploads import resolve_upload_dir
 
 
@@ -35,7 +34,6 @@ def create_app(
     settings: Settings | None = None,
     llm: LLMClient | None = None,
     registry: ToolRegistry | None = None,
-    exporter: TraceExporter | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
 
@@ -52,7 +50,6 @@ def create_app(
             db,
             llm or build_llm(settings),
             tools,
-            exporter or NoopExporter(),
             workspace_root,
             skills_dir,
             user_skills_dir,
