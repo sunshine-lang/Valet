@@ -51,7 +51,7 @@ from agent_api.skills import Skill, load_catalog, resolve_catalog
 from agent_api.tools import ToolContext, ToolError, ToolRegistry
 from agent_api.tools.files import FILE_GUIDE, FILE_TOOL_NAMES
 from agent_api.tools.processes import ProcessManager
-from agent_api.tracing import TraceExporter, TraceRecorder
+from agent_api.tracing import TraceRecorder
 from agent_api.tracing.recorder import Emit
 from agent_api.uploads import redact_llm_messages
 from agent_api.workspace import Workspace, WorkspaceError, allow_outside
@@ -211,7 +211,6 @@ class AgentRunner:
         db: Database,
         llm: LLMClient,
         registry: ToolRegistry,
-        exporter: TraceExporter,
         upload_dir: Path | None = None,
         skills_dir: Path | None = None,
         user_skills_dir: Path | None = None,
@@ -221,7 +220,6 @@ class AgentRunner:
         self.db = db
         self.llm = llm
         self.registry = registry
-        self.exporter = exporter
         self.upload_dir = upload_dir
         self.skills_dir = skills_dir
         self.user_skills_dir = user_skills_dir
@@ -249,7 +247,7 @@ class AgentRunner:
                 current = AgentSettings.model_validate(stored.data)
                 base = effective_api_base(settings.provider, settings.api_base, self.environment)
                 settings.api_key = current.key_for(settings.provider, base, self.environment)
-            recorder = TraceRecorder(db, run, emit, self.exporter)
+            recorder = TraceRecorder(db, run, emit)
             last_seq = await db.scalar(select(func.max(Step.seq)).where(Step.run_id == run_id))
             recorder.init_seq(last_seq or 0)
             history = list(
