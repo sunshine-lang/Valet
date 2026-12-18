@@ -1,5 +1,0 @@
-batch,session,run_id,permission,provider,model,effort,temperature,tools
-1,A,678e68ff-f6f4-41eb-9def-180c6788da13,ask,dashscope,deepseek-v4.1-flash,medium,0.3,calculator ls read_file read_skill
-1,A,8542560c-16c9-40ec-952d-66ff7bff0701,ask,dashscope,qwen3.8-max-0902,low,0.16,get_current_time calculator ls read_file read_skill
-1,B,171fbdc2-afa3-4510-9543-6c015fe91a65,assist,dashscope,qwen3.8-max-0902,low,0.16,get_current_time calculator ls read_file read_skill
-2,A,651d5458-01ee-474a-80f2-44203ab4ef07,ask,deepseek,team-readonly,off,0.29,get_current_time calculator ls read_file read_skill
