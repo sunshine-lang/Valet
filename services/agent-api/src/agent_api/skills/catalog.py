@@ -1,7 +1,6 @@
 """从仓库的 skills 目录读取 Agent Skills（SKILL.md）。"""
 
 import re
-import warnings
 from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,15 +56,6 @@ def load_catalog(platform: Path | None, user: Path | None) -> list[Skill]:
         if skill.name not in builtin_names
     ]
     return sorted([*market, *builtin, *external], key=lambda skill: (skill.source, skill.name))
-
-
-def find_skill(root: Path | None, name: str) -> Skill | None:
-    warnings.warn(
-        "find_skill 已弃用。单目录请用 load_skills，多目录请用 find_in_catalog。",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    return next((skill for skill in load_skills(root) if skill.name == name), None)
 
 
 def resolve_catalog(skills: list[Skill]) -> dict[str, Skill]:
