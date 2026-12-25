@@ -50,7 +50,7 @@ pnpm dev --host 127.0.0.1 --strictPort
 - **分支**：`main` 是主线；`origin/codex/term-card-and-schedule-retry-pr`（2 个独有提交）与本地 worktree 中的 `codex/p0-03-delivery`（交付核对）都待决策，尚未合入。4 条实验线已删，代码由 `archive/lab/*` 标签保留。
 - **规格**：SDD 001 完成 11/18 任务，下一阶段从 T12 统一搜索与预览开始；入口 [docs/specs/README](specs/README.md)。
 - **研究**：[SPIKE-001](spikes/001/README.md) 的 P0-01~03 是方案研究，报告里的代码链接是 2026-12-12 的历史快照。
-- **归档**：`docs/archive/` 与 `docs/qa/`、`docs/specs/001/evidence/` 属历史材料，不是当前行为说明。
+- **验收记录**：`docs/specs/001-valet-workspace/evidence/` 保留文字结论和测量表。截图、录屏和 10 月历史材料已从主树移除，需要时从 Git 历史取回。
 - **回退点**：13 个 `sdd/001/*` 标签。用 `git log --first-parent --merges --oneline origin/main` 定位合并提交，逆向 `git revert -m 1 <合并提交>`；保留标签和公共历史，不强推 main。
 
 ## 提交约定

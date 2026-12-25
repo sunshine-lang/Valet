@@ -2,7 +2,9 @@
 
 2026-12-13 · 基线 `sdd/001/t06` · 实现 `fb1859f` · 主线标签 `sdd/001/t07`
 
-[任务清单](../../tasks.md) · [验收标准](../../acceptance.md) · [附件预览](preview.png) · [390 px 权限与模型](mobile.png) · [回执未知时继续起草](unknown.png)
+[任务清单](../../tasks.md) · [验收标准](../../acceptance.md)
+
+当时的截图已从主树移除，文字记录保留。
 
 ## A07 输入
 

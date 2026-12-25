@@ -131,7 +131,7 @@ pnpm dev --host 127.0.0.1 --strictPort
 DATABASE_URL=postgresql+asyncpg://valet:valet@localhost:5433/valet
 ```
 
-2026 年 10 月 12 日的[连接测试](docs/egolite-four-items-2026-10-12.md)覆盖了 12 个百炼模型。请在设置页测试当前选择的模型和接入地址。各模型的工具调用、图像输入和长任务表现需要单独验证。
+请在设置页测试当前选择的模型和接入地址。各模型的工具调用、图像输入和长任务表现需要单独验证。
 
 改名后，已保存的系统提示词不会自动改写；请在「设置 → 通用」中同步修改。
 
@@ -256,11 +256,11 @@ pnpm build
 
 ## 当前边界
 
-文件检索、分页读取、网页读取和命令执行的实现见[变更总览](docs/harness-tools-changes-2026-10-22.md)。[浏览器验收报告](docs/harness-tools-validation-2026-10-22.md)记录了测试结果，包括真实模型遗漏换行的失败用例。
+文件检索、分页读取、网页读取和命令执行的参数与限制见[工具使用说明](docs/harness-tools-usage.md)。真实模型验收里仍有遗漏换行的失败用例，详见同一份说明。
 
 - 新配置默认启用 15 个内置工具。工作台会保留用户保存的开关设置。接入的本地 MCP 工具需要单独启用。
 - 命令在后端主机运行，尚未接入沙箱。`ask` 和 `assist` 模式下运行命令和写入 stdin 需要确认，`full` 模式直接执行。工作目录无法限制命令访问其他文件。进程句柄仅在本次后端生命周期内有效，暂不支持 TTY。输出缓存和并发数量上限见[工具使用说明](docs/harness-tools-usage.md)。
-- 工作台可以读取会话附件。当前版本不提供[早期电商客服方案](docs/archive/ecommerce-agent-design-2026-10.md)中设想的知识库检索、订单、售后规则和人工坐席功能。
+- 工作台可以读取会话附件。当前版本不提供知识库检索、订单、售后规则和人工坐席功能。
 - Word、PDF 技能支持读取抽出的正文并整理成文本；PPT 技能目前只整理演示大纲，不能直接解析二进制 `.pptx`。当前均不包含原生 `.docx`、`.pdf`、`.pptx` 成品生成能力。
 - 追踪记录保存在数据库中，可通过 `GET /api/runs/{run_id}` 读取运行与完整步骤。费用是估算值，未配置价格的模型不能据此判断实际账单。
 - 定时任务由后端进程内调度器执行；后端停止期间不会继续运行。
@@ -269,7 +269,7 @@ pnpm build
 
 > 2026 年 12 月 12 日核对。以下列出主线仍待完成的工作。
 
-10 月的[后续验收](docs/harness-tools-validation-2026-10-22.md)已核对并发工具耗时、取消步骤、进程停止和会话目录清理。主线也已补上[技能名校验](services/agent-api/tests/test_skills.py)、[`ls` 的目标目录权限检查](services/agent-api/tests/test_harness_files.py)和[重启后保留工具开关](services/agent-api/tests/test_first_start.py)的回归测试。
+主线已补上[技能名校验](services/agent-api/tests/test_skills.py)、[`ls` 的目标目录权限检查](services/agent-api/tests/test_harness_files.py)和[重启后保留工具开关](services/agent-api/tests/test_first_start.py)的回归测试。
 
 ### 第一阶段：保护数据与用户输入
 
@@ -312,7 +312,6 @@ pnpm build
 - [Valet 前端改版规格、设计规范与开发计划（SDD）](docs/specs/README.md)
 - [SPIKE-001 任务完成度研究](docs/spikes/001/README.md)
 - [Agent 架构评审与 M-1 修复状态](docs/agent-architecture-review-2026-12-16.md)
-- [早期电商客服方案（已归档）](docs/archive/ecommerce-agent-design-2026-10.md)
 - [Agent 停止规则调研](docs/agent-stop-rules.md)
 - [模型与环境配置示例](.env.example)
 - [Agent 主循环源码](services/agent-api/src/agent_api/agent/loop.py)

@@ -2,7 +2,9 @@
 
 2026-12-16 · 基线 `sdd/001/t09`（`4658cca`）· 实现与测试 `75a8a30` · 主线标签 `sdd/001/t10`
 
-[任务清单](../../tasks.md) · [验收用例](../../acceptance.md) · [新标签页](new-tab.png) · [本轮详情标签](run-tab.png) · [溢出列表](overflow.png) · [放大](expanded.png) · [窄屏](narrow.png) · [未接入入口](unavailable.png)
+[任务清单](../../tasks.md) · [验收用例](../../acceptance.md)
+
+当时的截图已从主树移除，文字记录保留。
 
 ## 交付内容
 
